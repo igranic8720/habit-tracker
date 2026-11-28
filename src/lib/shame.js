@@ -1,7 +1,8 @@
 // the At a glance year tracker's one-line nudge: the most damning true thing about your tracked time, worst first.
 // perDay: Map<'YYYY-MM-DD', ms> of days with time (this year); today: 'YYYY-MM-DD'; now: Date (for the time of day);
 // since: the day tracking started (trackingStart): nothing before it counts against you. Returns { tone: 'bad' | 'ok', text }.
-import { nextDay } from './time.js'
+import { nextDay, total } from './time.js'
+import { setCount } from './workouts.js'
 
 // the day tracking started: the earliest day anything was recorded (tracked time, a checklist tick, a workout set), or null when
 // nothing has been. Worked out every time, never stored: adding forgotten time from before it moves it back.
@@ -10,6 +11,13 @@ export function trackingStart(...lists) {
   for (const list of lists) for (const k of list) if (!first || k < first) first = k
   return first
 }
+// the same from the app's data: time by day, the checklist habits' ticks and the workout log
+export const startFrom = (timeByDay, checklist, log) =>
+  trackingStart(
+    [...timeByDay].filter(([, segs]) => total(segs) > 0).map(([k]) => k),
+    checklist.flatMap((c) => Object.keys(c.checks ?? {})),
+    Object.keys(log).filter((k) => setCount(log[k].entries) > 0),
+  )
 const shortDate = (key) => new Date(`${key}T12:00`).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
 
 const clockOf = (d) => d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })

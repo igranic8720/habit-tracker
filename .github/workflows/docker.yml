@@ -9,7 +9,8 @@ permissions:
   contents: read
 
 jobs:
-  # lint + build the app, so a broken change fails fast
+  # lint, unit and server tests, then build the app and click through it in a real browser, so a broken change fails fast (and
+  # never becomes an image)
   check:
     runs-on: ubuntu-latest
     steps:
@@ -20,7 +21,8 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run lint
-      - run: npm run build
+      - run: npm test
+      - run: npm run test:e2e # builds, then runs tests/e2e in the runner's Chrome
 
   # build the Docker image; on pushes (not pull requests) publish it to ghcr.io
   image:

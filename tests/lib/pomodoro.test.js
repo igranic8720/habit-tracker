@@ -1,7 +1,7 @@
 // the Pomodoro timer: where it stands is worked out from the clock, so devices agree without saving on every phase change
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { POMODORO, clockText, pause, pomodoroAt, reset, skip, start } from '../../src/lib/pomodoro.js'
+import { POMODORO, clockText, pause, pomodoroAt, reset, skip, start, turnedTo } from '../../src/lib/pomodoro.js'
 
 const MIN = 60000
 const T0 = 1_800_000_000_000
@@ -40,4 +40,11 @@ test('skip jumps to the next phase; reset goes back to the start', () => {
   assert.deepEqual(reset(p), { ...POMODORO })
   assert.equal(clockText(25 * MIN), '25:00')
   assert.equal(clockText(61500), '1:02') // (rounds up: it never shows 0:00 while time is left)
+})
+
+test('a phase change is only announced if the latest state is running in that phase', () => {
+  const p = { focusMins: 1, breakMins: 5, runningSince: 0, elapsedMs: 0 }
+  assert.equal(turnedTo(p, 'break', 61000), true)
+  assert.equal(turnedTo(p, 'focus', 61000), false)
+  assert.equal(turnedTo({ ...p, runningSince: null }, 'break', 61000), false) // paused or reset elsewhere
 })

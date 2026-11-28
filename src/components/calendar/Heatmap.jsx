@@ -5,6 +5,14 @@ import { setCount } from '../../lib/workouts.js'
 import { checkedTime } from '../../lib/habits.js'
 import './Heatmap.css'
 
+// a month name scrolled partly under the weekday labels is hidden, rather than shown cut off ("ug")
+function trimMonths(el) {
+  const edge = el.querySelector('.days')?.getBoundingClientRect().right
+  for (const m of el.querySelectorAll('.months span')) {
+    if (m.textContent) m.style.visibility = m.getBoundingClientRect().left < edge + 4 ? 'hidden' : ''
+  }
+}
+
 // the GitHub-style contribution graph for one habit and one year, with a streak + legend footer.
 // colorOf(key) colours individual days and legend replaces the default Not done / Done key (the workout log uses both).
 // openUntil: future days up to this date can be clicked too (the time graph, to look at what's scheduled); habit graphs leave it
@@ -20,11 +28,17 @@ export default function Heatmap({ habit, year, selected, onPick, colorOf, legend
   const scrollRef = useRef(null)
   useLayoutEffect(() => {
     const el = scrollRef.current
-    if (el) el.scrollLeft = year === YEAR ? el.scrollWidth : 0
+    if (!el) return
+    el.scrollLeft = year === YEAR ? el.scrollWidth : 0
+    trimMonths(el)
+    if (typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(() => trimMonths(el))
+    ro.observe(el)
+    return () => ro.disconnect()
   }, [year])
   return (
     <div className="graph">
-      <div className="scroll" ref={scrollRef}>
+      <div className="scroll" ref={scrollRef} onScroll={(e) => trimMonths(e.currentTarget)}>
         <div className="chart" style={{ '--weeks': grid.length }}>
           <div className="days">
             <span />

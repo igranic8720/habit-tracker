@@ -1,0 +1,213 @@
+// The app in a real browser, on the production server, with throwaway data: `npm run test:e2e`
+import assert from 'node:assert/strict'
+import { after, before, beforeEach, test } from 'node:test'
+import { startApp, startBrowser, until, wait } from './browser.js'
+
+let app
+let browser
+let pages = []
+before(async () => {
+  app = await startApp()
+  browser = await startBrowser()
+})
+after(async () => {
+  await browser?.stop()
+  app?.stop()
+})
+
+const iso = (d) => d.toLocaleDateString('en-CA')
+const now = new Date()
+const today = iso(now)
+const jan1 = `${now.getFullYear()}-01-01`
+const back = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 2, 8)
+const started = iso(back) < jan1 ? today : iso(back) // the first day with anything recorded (kept inside this year)
+const startedAt = iso(back) < jan1 ? new Date(now.getFullYear(), 0, 1, 0, 1).getTime() : back.getTime()
+
+const closeAll = async () => {
+  for (const p of pages) await p.close()
+  pages = []
+}
+
+// the same data before every test
+beforeEach(async () => {
+  await closeAll()
+  await app.api('habit', { habits: [{ id: 'read', name: 'Read', color: 'blue', target: 30, notes: {} }] })
+  await app.api('checklist', { items: [{ id: 'vit', name: 'Vitamins', color: 'yellow', checks: { [started]: startedAt }, notes: {} }] })
+  await app.api('time', { running: null, sessions: [] })
+  await app.api('pomodoro', { focusMins: 25, breakMins: 5, runningSince: null, elapsedMs: 0 })
+  await app.api('workouts', {
+    plans: [{ id: 'p1', name: 'Climb', color: 'green', exercises: [{ exercise: 'Board', sets: 2, grade: 'V3', rest: 30 }, { exercise: 'Plank', sets: 2, secs: 5, rest: 45 }] }],
+    cycles: [],
+    active: null,
+    log: {
+      [today]: {
+        name: 'Climb', plan: 'p1', cycle: null,
+        entries: [
+          { exercise: 'Board', rest: 30, sets: [0, 1].map(() => ({ grade: 'V3', sent: false, done: false })) },
+          { exercise: 'Plank', rest: 45, sets: [0, 1].map(() => ({ weight: 0, reps: 0, secs: 2, done: false })) },
+        ],
+      },
+    },
+  })
+})
+
+async function open(hash, size, setup) {
+  const page = await browser.newPage(size, setup)
+  pages.push(page)
+  await page.open(`${app.url}/${hash}`)
+  return page
+}
+const noErrors = (page) => assert.deepEqual(page.errors, [])
+const row = (name) => `[...document.querySelectorAll('.glance-list > li')].find((li) => li.querySelector('strong')?.innerText === '${name}')`
+const exercise = (name) => `[...document.querySelectorAll('.wl-ex')].find((x) => x.querySelector('.wl-name').innerText === '${name}')`
+const button = (text, within = 'document') => `[...${within}.querySelectorAll('button')].find((b) => b.innerText.trim().includes('${text}'))`
+const PAGES = ['#/', '#/habits', '#/workouts', '#/workouts/plans', '#/workouts/cycles']
+
+test('every page draws without errors, with nothing fetched from outside the app', async () => {
+  for (const hash of PAGES) {
+    await closeAll()
+    const page = await open(hash)
+    await page.see(`document.fonts.ready.then(() => document.fonts.check('14px "JetBrains Mono"'))`, 'the bundled font')
+    assert.deepEqual(page.requests.filter((u) => u.startsWith('http') && !u.startsWith(app.url)), [], hash)
+    noErrors(page)
+  }
+})
+
+test('ticking a checklist habit saves the moment, shows it on the timeline and leaves the timed habits alone', async () => {
+  const page = await open('#/')
+  const habit = app.text('habits', 'read.json')
+  await page.click(`${row('Vitamins')}.querySelector('.glance-box')`)
+  const at = await until(() => app.read('checklist', 'vit.json').doneAt[today], 'the tick to be saved')
+  assert.ok(Math.abs(Date.now() - at) < 60000)
+  await page.see(`[...document.querySelectorAll('.tl2-tick')].some((t) => t.title.startsWith('Vitamins: ticked off'))`)
+  assert.equal(app.text('habits', 'read.json'), habit)
+  noErrors(page)
+})
+
+test('timing a habit files the session with that habit', async () => {
+  const page = await open('#/')
+  await page.click(`${row('Read')}.querySelector('.timer-btn')`)
+  await until(() => app.read('time', 'sessions.json').runningTimer?.habitId === 'read', 'the running timer')
+  await page.click(`${row('Read')}.querySelector('.timer-btn.running')`)
+  await until(() => app.read('habits', 'read.json').trackedSessions?.length === 1, 'the session')
+  await until(() => app.read('time', 'sessions.json').runningTimer === null, 'the timer to clear') // (a save of its own)
+  noErrors(page)
+})
+
+test('days before tracking started can’t be opened on any year graph, and don’t count against you', async () => {
+  for (const [hash, graph] of [['#/', '.time-year'], ['#/habits', '.card'], ['#/workouts', '.diary']]) {
+    await closeAll()
+    const page = await open(hash)
+    const cells = `[...document.querySelector('${graph} .graph').querySelectorAll('button.cell')]`
+    await page.see(`${cells}.length > 300`)
+    if (started > jan1) assert.equal(await page.run(`${cells}[0].disabled && ${cells}[0].classList.contains('before')`), true, `${hash}: January 1`)
+    assert.equal(await page.run(`document.querySelector('${graph} .graph .today-cell').disabled`), false, `${hash}: today`)
+    noErrors(page)
+  }
+  // Habits header: 1 tick in the days since the start, of 2 habits (not of the whole year)
+  const page = await open('#/habits')
+  const days = Math.round((new Date(`${today}T12:00`) - new Date(`${started}T12:00`)) / 86400000) + 1
+  await page.see(`document.querySelector('.head-stats').innerText.includes('${Math.round((1 / (2 * days)) * 100)}%')`, 'completion from the start day')
+})
+
+test('a workout: log a climb, run a time on, and each starts its own rest in the one bar', async () => {
+  const page = await open('#/workouts')
+  assert.equal(await page.run(`!!document.querySelector('.wl-add, .wl-new')`), false) // exercises come from the plan only
+  await page.click(button('Start workout'))
+  await page.click(`${exercise('Board')}.querySelector('.climb-btn.sent')`)
+  const day = () => app.read('workouts', 'log.json')[today]
+  await until(() => day().exercises[0].sets[0].sent === true && day().restTimer, 'the climb and its rest')
+  assert.equal(day().restTimer.ends - day().restTimer.started, 30000)
+  await page.click(`${exercise('Plank')}.querySelector('.hold-btn')`)
+  await page.see(`document.querySelector('.rt.on')?.innerText.includes('Plank')`, 'the time on in the bar')
+  await until(() => day().exercises[1].sets[0].done === true, 'the set to tick itself')
+  assert.equal(day().restTimer.ends - day().restTimer.started, 45000)
+  await page.see(`!!document.querySelector('.rt.rest') && !document.querySelector('.rt.on')`)
+  noErrors(page)
+})
+
+test('a plan with a climb, saved from the editor by the names on screen', async () => {
+  const page = await open('#/workouts/plans')
+  await page.click(button('New plan'))
+  await page.fill(`document.querySelector('.pe-name input')`, 'Limit')
+  await page.click(`${button('Climb', `document.querySelector('.pe-row')`)}`)
+  await page.fill(`document.querySelector('.pe-row .pe-ex')`, 'Board 40')
+  await page.fill(`document.querySelector('.pe-row select[aria-label*="target grade"]')`, 'V17')
+  await page.click(`document.querySelector('.pe button[type=submit]')`)
+  const saved = await until(() => app.read('workouts', 'plans.json').find((p) => p.name === 'Limit'), 'the plan')
+  assert.deepEqual(saved.exercises, [{ exercise: 'Board 40', doneFor: 'climb', problems: 3, targetGrade: 'V17', restSecs: 90 }])
+  noErrors(page)
+})
+
+test('the Pomodoro: lengths and start follow on another device, and the chime is there', async () => {
+  const here = await open('#/')
+  const there = await open('#/')
+  await here.fill(`document.querySelectorAll('.pomo-len input')[0]`, 50)
+  await there.see(`document.querySelectorAll('.pomo-len input')[0]?.value === '50'`, 'the length on the other device')
+  await here.click(`document.querySelector('.pomo-btn.play')`)
+  await there.see(`/^(50:00|49:[0-5]\\d)$/.test(document.querySelector('.pomo-clock')?.innerText)`, 'the countdown on the other device')
+  assert.equal(await here.run(`fetch('/sounds/chime.wav').then((r) => r.ok && r.headers.get('content-type'))`), 'audio/wav')
+  noErrors(here)
+  noErrors(there)
+})
+
+test('many tabs open at once all load and save, and all hear about a change', async () => {
+  const tabs = []
+  for (let i = 0; i < 9; i++) tabs.push(await open('#/'))
+  const last = tabs.at(-1)
+  await last.click(`${row('Vitamins')}.querySelector('.glance-box')`)
+  await until(() => app.read('checklist', 'vit.json').doneAt[today], 'the tick from the ninth tab to be saved')
+  for (const tab of tabs) await tab.see(`${row('Vitamins')}.querySelector('.glance-box').getAttribute('aria-checked') === 'true'`, 'the tick in every tab')
+  // closing the first tab (the one that opened the connection) leaves the others listening
+  await tabs[0].close()
+  pages = pages.filter((p) => p !== tabs[0])
+  await last.fill(`document.querySelectorAll('.pomo-len input')[0]`, 40)
+  await tabs[1].see(`document.querySelectorAll('.pomo-len input')[0]?.value === '40'`, 'a change after the first tab closed')
+  for (const tab of tabs.slice(1)) noErrors(tab)
+})
+
+test('without shared workers only tabs on screen hold a connection, and a hidden one asks before it chimes', async () => {
+  const setup = `delete window.SharedWorker; window.chimes = 0; window.Audio = class { play() { window.chimes++; return Promise.resolve() } }`
+  const hide = `Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true }); document.dispatchEvent(new Event('visibilitychange'))`
+  // a one-minute focus with a few seconds left
+  const nearlyBreak = () => ({ focusMins: 1, breakMins: 5, runningSince: Date.now() - 54000, elapsedMs: 0 })
+  const hidden = async () => {
+    const page = await open('#/', undefined, setup)
+    await page.see(`!!document.querySelector('.pomo-clock')`, 'the running timer')
+    await page.run(hide)
+    return page
+  }
+  await app.api('pomodoro', nearlyBreak())
+  const tabs = []
+  for (let i = 0; i < 8; i++) tabs.push(await hidden()) // more than a browser's connections to one server
+  await tabs.at(-1).see(`window.chimes > 0`, 'a hidden tab to chime at the break', 15000)
+  await closeAll()
+
+  await app.api('pomodoro', nearlyBreak())
+  const page = await hidden()
+  await app.api('pomodoro', { focusMins: 1, breakMins: 5, runningSince: null, elapsedMs: 1000 }) // paused on another device
+  await page.see(`document.querySelector('.pomo-label').innerText.toLowerCase() === 'break'`, 'the hidden tab, not told, to reach its break', 15000)
+  await wait(1500)
+  assert.equal(await page.run(`window.chimes`), 0)
+  noErrors(page)
+})
+
+test('on a phone nothing scrolls sideways, and no month name shows cut off on a year graph', async () => {
+  for (const hash of [...PAGES, '#/timeline', '#/habits/dashboard', '#/workouts/graphs']) {
+    await closeAll()
+    const page = await open(hash, { width: 390, height: 844 })
+    assert.equal(await page.run(`document.documentElement.scrollWidth <= innerWidth`), true, hash)
+    // scroll each year graph so a month name sits partly under the weekday column: it hides, and the ones clear of it show
+    const graphs = await page.run(`document.querySelectorAll('.graph').length`)
+    for (let i = 0; i < graphs; i++) {
+      const g = `document.querySelectorAll('.graph')[${i}]`
+      const label = `[...${g}.querySelectorAll('.months span')].filter((m) => m.textContent)[5]`
+      const moved = await page.run(`(() => { if (!${g}.offsetParent) return false; ${g}.querySelector('.scroll').scrollLeft += ${label}.getBoundingClientRect().left - (${g}.querySelector('.days').getBoundingClientRect().right - 8); return true })()`)
+      if (!moved) continue
+      const next = `[...${g}.querySelectorAll('.months span')].filter((m) => m.textContent)[6]`
+      const shows = (m) => `getComputedStyle(${m}).visibility`
+      await page.see(`${shows(next)} === 'visible' && ${shows(label)} === 'hidden'`, `${hash}: the covered month name hidden, the next one showing`, 3000)
+    }
+    noErrors(page)
+  }
+})

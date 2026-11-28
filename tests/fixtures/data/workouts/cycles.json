@@ -1,0 +1,12 @@
+{
+  "active": "c1",
+  "cycles": [
+    {
+      "id": "c1",
+      "name": "Week",
+      "days": [
+        "p1"
+      ]
+    }
+  ]
+}

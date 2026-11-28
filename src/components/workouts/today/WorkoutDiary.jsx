@@ -7,9 +7,8 @@ import Heatmap from '../../calendar/Heatmap.jsx'
 import NotesLog from '../../calendar/NotesLog.jsx'
 import TodayNote from '../../shared/TodayNote.jsx'
 import ExerciseProgress from '../ExerciseProgress.jsx'
-import { useNow } from '../../../hooks/useNow.js'
+import { useCountdown } from '../../../hooks/useCountdown.js'
 import TimerBar from './TimerBar.jsx'
-import { openCount } from '../../../lib/session.js'
 import TimerButton from '../../time/TimerButton.jsx'
 import WorkoutDay from '../WorkoutDay.jsx'
 import WorkoutChooser from './WorkoutChooser.jsx'
@@ -76,54 +75,8 @@ export default function WorkoutDiary({ w, diary, time, year, since }) {
   const started = !!session && (timing || (session.sessions?.length ?? 0) > 0 || hasSets(session.entries))
   const busy = time?.running && !timing ? time.running.label : null // another timer is running
   const what = session && { kind: 'workout', ref: null, label: session.name || 'Workout', color: planColor(planOf(todayKey)) }
-  // the rest timer: started by ticking a set, for that exercise's rest (one added during the workout has none). It is saved with
-  // today's workout, so every device shows the same countdown. Once it has run out (plus a few seconds of "rest over") it is gone.
-  const now = useNow(!!session?.rest, 2000)
-  const resting = session?.rest && now < session.rest.end + 8000 ? session.rest : null
-  const startRest = (len) => {
-    const now = Date.now()
-    w.patchDay(todayKey, (d) => {
-      const { on: _on, ...others } = d // (one countdown at a time)
-      return len ? { ...others, rest: { start: now, end: now + len * 1000 } } : others
-    })
-  }
-  const stopRest = () =>
-    w.patchDay(todayKey, (d) => {
-      const { rest: _r, ...others } = d
-      return others
-    })
-  // a timed set's time on: started from its ▶, saved with today's workout like the rest (so every device shows the same countdown), in
-  // the same bar. At zero the set is ticked and its exercise's rest starts (or, on the last set, the workout's timer stops).
-  const on = session?.on ?? null
-  const startOn = (i, j) => {
-    const secs = session.entries[i]?.sets[j]?.secs
-    if (!secs) return
-    const now = Date.now()
-    w.patchDay(todayKey, (d) => {
-      const { rest: _r, ...others } = d
-      return { ...others, on: { start: now, end: now + secs * 1000, i, j } }
-    })
-  }
-  const stopOn = () =>
-    w.patchDay(todayKey, (d) => {
-      const { on: _on, ...others } = d
-      return others
-    })
-  const finishOn = () => {
-    if (!on) return
-    const left = openCount(session.entries) - (session.entries[on.i]?.sets[on.j]?.done === false ? 1 : 0)
-    const len = session.entries[on.i]?.rest
-    const now = Date.now()
-    w.patchDay(todayKey, (d) => {
-      if (!d.on) return d // (another device finished it first)
-      const { on: o, rest: _r, ...others } = d
-      const entries = d.entries.map((e, i) => (i !== o.i ? e : { ...e, sets: e.sets.map((s, j) => (j === o.j ? { ...s, done: true } : s)) }))
-      return { ...others, entries, ...(left > 0 && len ? { rest: { start: now, end: now + len * 1000 } } : {}) }
-    })
-    if (left === 0 && timing) time.stop()
-  }
-  const adjustRest = (seconds) =>
-    w.patchDay(todayKey, (d) => (d.rest ? { ...d, rest: { ...d.rest, end: Math.min(d.rest.start + 3600000, Math.max(Date.now(), d.rest.end + seconds * 1000)) } } : d))
+  // the countdowns (time on, rest) shown in the one pinned bar
+  const { on, resting, startOn, stopOn, finishOn, stopRest, adjustRest, ticked } = useCountdown(w, time)
   // the key under the heatmap: an empty square, then one coloured square per plan (and grey for freestyle days, when there are any)
   const freestyle = diary.days.some((k) => inYear(k) && !planOf(k))
   const legend = (
@@ -189,12 +142,7 @@ export default function WorkoutDiary({ w, diary, time, year, since }) {
                 activeOn={on}
                 onTimeOn={startOn}
                 onStopOn={stopOn}
-                onTicked={(left, i) => {
-                  if (left > 0) return startRest(session.entries[i]?.rest)
-                  // the last set: the workout is done, so its rest and its timer stop (the time is saved with today's workout)
-                  if (session.rest) stopRest()
-                  if (timing) time.stop()
-                }}
+                onTicked={ticked}
                 locked={!started}
                 gate={
                   <div className="wl-gate">

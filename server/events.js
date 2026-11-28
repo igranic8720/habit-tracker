@@ -1,4 +1,4 @@
-// Live updates: every open copy of the app keeps one connection to GET /api/events (Server-Sent Events). When a store is saved
+// Live updates: every browser with the app open keeps a connection to GET /api/events (Server-Sent Events). When a store is saved
 // (habits, workouts, time, the calendar cache) the server says so here, and the other devices reload that store, so something
 // done on the phone shows up on the desktop straight away. No data is sent this way: only which store changed and its version.
 const clients = new Set()

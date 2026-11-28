@@ -1,12 +1,13 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { writeAtomic } from './storage.js'
+import { backup, writeAtomic } from './storage.js'
 
 // a list kept as one JSON file per item, <dir>/<id>.json, in the list's order (each file has an `order`).
 // Used by the habit store (data/habits) and the checklist store (data/checklist).
 
-// write each item through tidy(item, order); an untouched file isn't rewritten, and an item gone from the list is moved to
-// <dir>/.deleted, never unlinked (and never over an earlier copy)
+// write each item through tidy(item, order); an untouched file isn't rewritten, a changed one is first copied to <dir>/backups
+// (once a day, the last 14: see backup), and an item gone from the list is moved to <dir>/.deleted, never unlinked (and never
+// over an earlier copy)
 export function saveFolder(dir, items, tidy) {
   fs.mkdirSync(dir, { recursive: true })
   const keep = new Set()
@@ -15,7 +16,9 @@ export function saveFolder(dir, items, tidy) {
     keep.add(name)
     const text = JSON.stringify(tidy(item, i), null, 2) + '\n'
     const file = path.join(dir, name)
-    if (!fs.existsSync(file) || fs.readFileSync(file, 'utf8') !== text) writeAtomic(file, text)
+    if (fs.existsSync(file) && fs.readFileSync(file, 'utf8') === text) return
+    backup(dir, name)
+    writeAtomic(file, text)
   })
   for (const name of fs.readdirSync(dir)) {
     if (name.endsWith('.json') && !keep.has(name)) moveAside(dir, name)

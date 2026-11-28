@@ -5,9 +5,9 @@ import Stat from './Stat.jsx'
 import './HeaderStats.css'
 
 // the headline numbers shown inside the page header (the selected year scopes them)
-export default function HeaderStats({ habits, year }) {
+export default function HeaderStats({ habits, year, since }) {
   if (habits.length === 0) return null
-  const m = summarize(habits, year)
+  const m = summarize(habits, year, since)
   const days = (n) => plural(n, 'day')
   const across = `across ${plural(m.N, 'habit')}`
   return (

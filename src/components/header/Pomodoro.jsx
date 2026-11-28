@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { usePomodoro } from '../../hooks/usePomodoro.js'
 import { useNow } from '../../hooks/useNow.js'
-import { clockText, pause, pomodoroAt, reset, skip, start } from '../../lib/pomodoro.js'
+import { clockText, pause, pomodoroAt, reset, skip, start, turnedTo } from '../../lib/pomodoro.js'
 import NumField from '../shared/NumField.jsx'
 import './Pomodoro.css'
 import { CaretRightFilled, PauseOutlined, StepForwardFilled, UndoOutlined } from '@ant-design/icons'
@@ -13,6 +13,18 @@ function chime() {
   const play = () => new Audio('/sounds/chime.wav').play().catch(() => {})
   play()
   setTimeout(play, 900)
+}
+
+// a hidden tab may not have heard about a pause or reset on another device (see useLiveUpdates), so it asks before making a
+// sound. On screen (where the buttons are pressed) what is shown is current; if the server can't be reached, it chimes anyway
+async function stillTurned(phase) {
+  if (document.visibilityState !== 'hidden') return true
+  try {
+    const r = await fetch('/api/pomodoro', { cache: 'no-store' })
+    return r.ok ? turnedTo(await r.json(), phase, Date.now()) : true
+  } catch {
+    return true
+  }
 }
 
 // a Pomodoro timer in the At a glance header, attached to nothing: focus, then a break, round and round (25 and 5 minutes to begin
@@ -31,11 +43,14 @@ export default function Pomodoro() {
   const key = `${p.phase}-${p.done}`
   useEffect(() => {
     if (last.current && last.current !== key && p.running) {
-      chime()
-      navigator.vibrate?.([200, 100, 200])
+      stillTurned(p.phase).then((yes) => {
+        if (!yes) return
+        chime()
+        navigator.vibrate?.([200, 100, 200])
+      })
     }
     last.current = key
-  }, [key, p.running])
+  }, [key, p.phase, p.running])
 
   // the countdown in the tab's title while it runs
   useEffect(() => {

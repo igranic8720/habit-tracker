@@ -22,7 +22,7 @@ export default function HabitsPage({ habits, year, time, taken, change, patch, a
       {active.length > 0 && <SubTabs label="Habits sections" tabs={TABS} current={sub === 'dashboard' ? 'dashboard' : 'list'} className="phone-only page-tabs" />}
       {active.length > 0 && (
         <aside className="side" aria-label="Dashboard">
-          <Dashboard habits={active} year={year} />
+          <Dashboard habits={active} year={year} since={since} />
         </aside>
       )}
       <div className="habits-pane habit-cards">

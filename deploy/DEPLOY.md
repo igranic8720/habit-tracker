@@ -8,12 +8,14 @@ folder next to the compose file, so updating never touches it.
 /opt/habits/compose.yaml   the only file the VM needs
 /opt/habits/data/          your data                          <- survives every update
   habits/*.json            one file per habit
-  workouts/                plans.json, cycles.json, log.json (+ backups/: a daily copy, last 14)
+  checklist/*.json         one file per checklist habit
+  time/ workouts/ ...      tracked time, plans, cycles and the training log
+  */backups/               a daily copy of changed files (the last 14 of each)
 ```
 
 ## 1. Get an image published (once)
 
-Push the repo to GitHub. The "Build" workflow (`.github/workflows/docker.yml`) lints and builds the app, then
+Push the repo to GitHub. The "Build" workflow (`.github/workflows/docker.yml`) lints, tests and builds the app, then
 builds the image and publishes it. Tags it creates:
 
 | Tag | When |
@@ -102,8 +104,10 @@ Delete the `.env` line (or set it back to a newer tag) to follow `latest` again.
 
 - Your data is plain JSON files: `tar -czf habits-$(date +%F).tar.gz -C /opt/habits data` is a complete backup.
 - Add a scheduled Proxmox backup job for the VM, and take a snapshot before big changes.
-- A habit you delete in the app is moved to `data/habits/.deleted/`, not erased.
-- Workouts are kept apart from habits in `data/workouts/`. `log.json` (everything you have done) also gets a once-a-day copy in `data/workouts/backups/`, so a bad save can never wipe your history.
+- A habit you delete in the app is moved to `data/habits/.deleted/` (a checklist habit to `data/checklist/.deleted/`), not erased.
+- Before the first change of the day to a file, the app copies it into the `backups/` folder beside it (`habits`, `checklist`, `time`, `workouts`) and keeps the last 14. To restore one, stop the container and copy it back over the original, without the date in its name.
+- If an update changes how files are saved, they are converted when the app starts, and the files as they were are kept in `data/backups/`.
+- These copies are on the same disk as the data, so they don't replace the backups above.
 
 ## Building without GitHub (optional)
 

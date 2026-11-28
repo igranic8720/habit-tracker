@@ -1,0 +1,9 @@
+{
+  "id": "old",
+  "name": "Put away",
+  "colour": "red",
+  "archived": true,
+  "order": 1,
+  "dailyTargetMins": null,
+  "notes": {}
+}

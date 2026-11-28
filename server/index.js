@@ -14,6 +14,7 @@ import { checklistApi } from './checklist.js'
 import { habitApi } from './habits.js'
 import { pomodoroApi } from './pomodoro.js'
 import { timeApi } from './time.js'
+import { upgrade } from './upgrade.js'
 import { workoutApi } from './workouts.js'
 
 const DIST = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist')
@@ -37,6 +38,8 @@ if (!fs.existsSync(path.join(DIST, 'index.html'))) {
   console.error('dist/index.html not found. Run "npm run build" first.')
   process.exit(1)
 }
+
+upgrade() // data saved by an earlier version is converted before anything reads it
 
 function send(res, status, text) {
   res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' })

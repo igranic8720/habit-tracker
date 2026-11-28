@@ -49,6 +49,16 @@ export function habitDoneDays(habit, running = null, now = Date.now()) {
   return [...per].filter(([, ms]) => ms >= habit.target * MIN).map(([k]) => k).sort()
 }
 
+// every habit as the app shows it, with the days it is done: the timed ones (live while one is being timed), then the checklist
+// ones, marked kind: 'check'
+export const habitViews = (timed, checklist, running = null, now = Date.now()) => [
+  ...timed.map((h) => ({ ...h, days: habitDoneDays(h, running, now) })),
+  ...checklist.map((c) => {
+    const h = { ...c, kind: 'check' }
+    return { ...h, days: habitDoneDays(h) }
+  }),
+]
+
 // every day's segments: Map<'YYYY-MM-DD', segment[]> (oldest first within a day)
 export function byDay(sessions, running, now) {
   const map = new Map()

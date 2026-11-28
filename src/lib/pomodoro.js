@@ -37,6 +37,13 @@ export const skip = (p, now) => {
 }
 export const reset = (p) => ({ ...p, runningSince: null, elapsedMs: 0 })
 
+// whether a device that has just reached `phase` should say so, going by the latest saved state (it may have been paused,
+// reset or moved on elsewhere)
+export const turnedTo = (p, phase, now) => {
+  const at = pomodoroAt(p, now)
+  return at.running && at.phase === phase
+}
+
 // mm:ss
 export const clockText = (ms) => {
   const s = Math.ceil(ms / 1000)

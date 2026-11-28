@@ -20,12 +20,20 @@ export function useAutosave(url, { fromServer, toServer, fix = (d) => [d, false]
   const inFlight = useRef(null) // the request on the wire, if any
   const timer = useRef(null)
   const opts = useRef({ fromServer, toServer, fix })
+  const missed = useRef(false) // a change was announced while the first load was still on its way
 
-  const load = useCallback(async () => {
+  // fresh: a live update, which gives way to anything changed (or saved) here while it was loading
+  const load = useCallback(async (fresh = false) => {
     try {
-      const r = await fetch(url, { cache: 'no-store' })
-      if (!r.ok) throw new Error(r.status)
-      const body = await r.json()
+      const base = version.current
+      let body
+      do {
+        missed.current = false
+        const r = await fetch(url, { cache: 'no-store' })
+        if (!r.ok) throw new Error(r.status)
+        body = await r.json()
+      } while (missed.current && version.current === null) // (what arrived may already be out of date: ask again)
+      if (fresh && (version.current !== base || dirty.current || inFlight.current)) return
       const [fixed, needsSave] = opts.current.fix(opts.current.fromServer(body))
       version.current = body.version
       latest.current = fixed
@@ -78,9 +86,13 @@ export function useAutosave(url, { fromServer, toServer, fix = (d) => [d, false]
     const onChange = (e) => {
       const { store, version: v } = e.detail ?? {}
       if (store !== name && store !== '*') return
-      if (version.current === null || (v && v === version.current)) return // not loaded yet / we already have it
+      if (version.current === null) {
+        missed.current = true // not loaded yet: the load under way asks again
+        return
+      }
+      if (v && v === version.current) return // we already have it
       if (dirty.current || inFlight.current) return // ours is being saved; if it's out of date the server says so (409)
-      load()
+      load(true)
     }
     window.addEventListener(DATA_CHANGE, onChange)
     return () => window.removeEventListener(DATA_CHANGE, onChange)

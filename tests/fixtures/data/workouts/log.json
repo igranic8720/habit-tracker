@@ -1,0 +1,61 @@
+{
+  "2026-03-01": {
+    "name": "Mixed",
+    "plan": "p1",
+    "cycle": "c1",
+    "cycleDay": 1,
+    "exercises": [
+      {
+        "exercise": "Bench press",
+        "restSecs": 90,
+        "sets": [
+          {
+            "lb": 80,
+            "reps": 8,
+            "done": true
+          }
+        ]
+      },
+      {
+        "exercise": "Plank",
+        "restSecs": 60,
+        "sets": [
+          {
+            "lb": 0,
+            "timeOnSecs": 45,
+            "done": false
+          }
+        ]
+      },
+      {
+        "exercise": "Board",
+        "restSecs": 180,
+        "sets": [
+          {
+            "grade": "V5",
+            "sent": true,
+            "done": true
+          }
+        ]
+      }
+    ],
+    "note": "ok",
+    "trackedSessions": [
+      {
+        "id": "w1",
+        "started": 1772384400000,
+        "finished": 1772388000000
+      }
+    ],
+    "restTimer": {
+      "started": 1772384400000,
+      "ends": 1772384490000
+    },
+    "timeOnTimer": {
+      "started": 1772384400000,
+      "ends": 1772384445000,
+      "exercise": 1,
+      "set": 0
+    }
+  }
+}
