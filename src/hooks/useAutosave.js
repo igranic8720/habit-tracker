@@ -17,6 +17,8 @@ const TIMEOUT = 15000
 //    is tried again until it does, and if the page is closed first, the next visit merges the changes in and saves them
 //  - saves are numbered, and after one with no answer the server is asked whether it arrived before anything else is sent,
 //    so a change that did arrive and was then undone elsewhere stays undone
+//  - if the server refuses the result of a merge, the saved version is loaded in its place, so the page is never left unable
+//    to save
 //  - pending changes are sent straight away when the app is hidden (switching apps on a phone can freeze the page)
 //  - a change saved on another device is loaded as soon as the server announces it (live updates), unless this copy is in the
 //    middle of saving its own change: that save is checked against the server's version, so it never overwrites the newer one
@@ -37,6 +39,7 @@ export function useAutosave(url, { fromServer, toServer, fix = (d) => [d, false]
   const retry = useRef({ timer: null, wait: FIRST_RETRY, failing: false })
   const refused = useRef(false) // the server won't take this data: trying again is no use
   const clashed = useRef(false) // a merge had to drop one of our changes
+  const combined = useRef(false) // what is waiting to be sent came out of a merge
   const opts = useRef({ fromServer, toServer, fix, combine, cut })
   const missed = useRef(false) // a change was announced while the first load was still on its way
   const name = url.split('/').pop() // '/api/habit' -> 'habit'
@@ -75,6 +78,7 @@ export function useAutosave(url, { fromServer, toServer, fix = (d) => [d, false]
       base.current = theirs
       latest.current = fixed
       dirty.current = needsSave || ours
+      combined.current = kept.length > 0 && ours
       // this page's record takes over from the ones just merged
       if (kept.length && (!ours || remember())) forget(kept.map((k) => k.key).filter((key) => !ours || key !== keyOf(name, page)))
       setData(fixed)
@@ -98,6 +102,7 @@ export function useAutosave(url, { fromServer, toServer, fix = (d) => [d, false]
     sent.current = sent.current.filter((s) => s.seq > upTo) // (a later one could still be on its way)
     latest.current = merged
     dirty.current = !same(merged, theirs)
+    combined.current = dirty.current && (combined.current || !same(theirs, from))
     setData(merged)
   }, [get, page])
 
@@ -114,6 +119,7 @@ export function useAutosave(url, { fromServer, toServer, fix = (d) => [d, false]
     }
     // the server has everything
     const settled = () => {
+      combined.current = false
       sent.current = []
       reached()
       forget([keyOf(name, page)])
@@ -136,6 +142,7 @@ export function useAutosave(url, { fromServer, toServer, fix = (d) => [d, false]
         if (r.ok) {
           version.current = (await r.json()).version
           base.current = sending
+          combined.current = false
           if (!dirty.current) return settled()
           sent.current = []
           reached()
@@ -150,6 +157,20 @@ export function useAutosave(url, { fromServer, toServer, fix = (d) => [d, false]
           reached()
           remember()
           timer.current = setTimeout(send, delay)
+        } else if ((r.status === 400 || r.status === 413) && combined.current) {
+          // the two sets of changes don't make something the server will take: show what is saved, and carry on from there
+          const fresh = await get()
+          const theirs = opts.current.fromServer(fresh)
+          version.current = fresh.version
+          base.current = theirs
+          latest.current = theirs
+          combined.current = false
+          dirty.current = false
+          sent.current = []
+          reached()
+          forget([keyOf(name, page)])
+          setData(theirs)
+          setSaveState('rejected')
         } else if (r.status === 400 || r.status === 413) {
           dirty.current = true // (still in the page; the next change sends it again)
           refused.current = true
@@ -173,7 +194,7 @@ export function useAutosave(url, { fromServer, toServer, fix = (d) => [d, false]
     })()
     await inFlight.current
     return !dirty.current || refused.current
-  }, [url, name, page, delay, catchUp, remember])
+  }, [url, name, page, delay, get, catchUp, remember])
 
   useEffect(() => {
     load()

@@ -52,6 +52,20 @@ test('exercises that no longer line up are not mixed', () => {
   assert.deepEqual(merge(list('a', 'b'), mine, theirs), theirs)
 })
 
+test('a plan’s exercise or a logged set changed on both sides is one side’s, never a mix', () => {
+  const plan = (...exercises) => ({ exercises })
+  const e = (extra, name = 'Plank') => ({ exercise: name, sets: 3, ...extra })
+  const [base, mine, theirs] = [plan(e({ reps: 8 })), plan(e({ secs: 45 })), plan(e({ reps: 10 }))]
+  assert.deepEqual(merge(base, mine, theirs), theirs)
+  // different exercises changed on each side: both changes stay
+  const two = (a, b) => plan(e(a), e(b, 'Row'))
+  assert.deepEqual(merge(two({ reps: 8 }, { reps: 8 }), two({ secs: 45 }, { reps: 8 }), two({ reps: 8 }, { reps: 12 })), two({ secs: 45 }, { reps: 12 }))
+  const sets = (...list) => ({ sets: list })
+  assert.deepEqual(merge(sets({ weight: 0, reps: 8, done: false }), sets({ grade: 'V3', sent: false, done: false }), sets({ weight: 5, reps: 8, done: false })), sets({ weight: 5, reps: 8, done: false }))
+  // a cycle's days reordered on one side and changed on the other: not shuffled together
+  assert.deepEqual(merge({ steps: ['a', 'b', 'c'] }, { steps: ['b', 'a', 'c'] }, { steps: ['a', 'b', 'd'] }), { steps: ['a', 'b', 'd'] })
+})
+
 test('a timer is never half one and half another', () => {
   const run = (label, start) => ({ kind: 'other', label, start })
   assert.deepEqual(merge({ running: run('a', 1) }, { running: run('b', 1) }, { running: run('a', 2) }).running, run('a', 2))

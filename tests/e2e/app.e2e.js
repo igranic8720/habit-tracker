@@ -276,6 +276,23 @@ test('…also when the page was closed before it could ask', async () => {
   noErrors(again)
 })
 
+test('if the server refuses combined changes, the page shows what is saved and can save again', async () => {
+  const page = await open('#/', undefined, `(() => { const real = window.fetch.bind(window); window.fetch = async (url, options) => { if (window.cut) throw new TypeError('offline'); if (window.refuse && options?.method === 'POST') return new Response(null, { status: 400 }); return real(url, options) } })()`)
+  await page.see(`!!${row('Vitamins')}`)
+  await page.run(`window.cut = true`)
+  await tickVitamins(page)
+  await saveText(page, 'Not saved yet')
+  const { items } = await app.api('checklist') // another device adds a habit
+  await app.api('checklist', { items: [...items, { id: 'floss', name: 'Floss', color: 'pink', checks: {}, notes: {} }] })
+  await page.run(`window.refuse = true; window.cut = false; window.dispatchEvent(new Event('online'))`)
+  await saveText(page, 'save a change')
+  await page.see(`!!${row('Floss')} && ${box}.getAttribute('aria-checked') === 'false' && ${waiting}.length === 0`, 'the saved version', 20000)
+  await page.run(`window.refuse = false`)
+  await page.click(`${row('Floss')}.querySelector('.glance-box')`)
+  await until(() => app.read('checklist', 'floss.json').doneAt[today], 'the next change to be saved')
+  assert.deepEqual(page.errors, [])
+})
+
 test('past midnight the app moves on to the new day, even with the server away', async () => {
   const page = await open('#/')
   await page.see(`!!${row('Vitamins')}`)

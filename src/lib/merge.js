@@ -4,12 +4,16 @@
 //   theirs  what the server has now
 // What only one side changed is taken from that side: lists of items with ids item by item, objects key by key, and lists of
 // sets and exercises position by position. Where both changed the same thing, theirs (already saved) wins, and clash() is told.
+// Things whose fields depend on each other (a timer, a plan's exercise, a logged set) are never mixed: one side's or the
+// other's, so that two good copies can't combine into one the server refuses.
 
 const isRecord = (v) => v !== null && typeof v === 'object' && !Array.isArray(v)
 const isIdList = (v) => Array.isArray(v) && v.every((x) => isRecord(x) && typeof x.id === 'string')
 const keys = (o) => Object.keys(o).filter((k) => o[k] !== undefined)
-// timers: their fields only mean something together, so one is never mixed with another
-const WHOLE = ['running', 'rest', 'on']
+// taken whole: timers, and a cycle's days (their order is the point)
+const WHOLE = ['running', 'rest', 'on', 'steps']
+// lists whose items are taken whole: a plan's exercises (reps, a hold or a climb: only one of them) and the logged sets
+const WHOLE_ITEMS = ['exercises', 'sets']
 
 export function same(a, b) {
   if (a === b) return true
@@ -19,12 +23,12 @@ export function same(a, b) {
   return k.length === keys(b).length && k.every((key) => same(a[key], b[key]))
 }
 
-export function merge(base, mine, theirs, { clash = () => {}, key } = {}) {
+export function merge(base, mine, theirs, { clash = () => {}, key, whole = WHOLE.includes(key) } = {}) {
   if (same(mine, theirs) || same(theirs, base)) return mine
   if (same(mine, base)) return theirs
-  const child = (k, find) => merge(find(base), find(mine), find(theirs), { clash, key: k })
+  const child = (k, find, how) => merge(find(base), find(mine), find(theirs), { clash, key: k, ...how })
 
-  if (!WHOLE.includes(key)) {
+  if (!whole) {
     if (isIdList(mine) && isIdList(theirs)) {
       // their order, then what only we added
       const ids = [...new Set([...theirs, ...mine].map((x) => x.id))]
@@ -32,7 +36,7 @@ export function merge(base, mine, theirs, { clash = () => {}, key } = {}) {
     }
     // the same exercises / sets in the same places
     if (Array.isArray(mine) && [base, theirs].every((l) => Array.isArray(l) && l.length === mine.length) && mine.every((x, i) => x?.exercise === base[i]?.exercise && x?.exercise === theirs[i]?.exercise)) {
-      return mine.map((_, i) => child(i, (list) => list?.[i]))
+      return mine.map((_, i) => child(i, (list) => list?.[i], WHOLE_ITEMS.includes(key) ? { whole: true } : {}))
     }
     if (isRecord(mine) && isRecord(theirs) && (base === undefined || isRecord(base))) {
       const out = {}
