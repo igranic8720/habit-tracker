@@ -7,6 +7,7 @@ const options = {
   fromServer: ({ focusMins, breakMins, runningSince, elapsedMs }) => ({ focusMins, breakMins, runningSince, elapsedMs }),
   toServer: (d) => d,
   merge: mergeWhole, // (its fields only mean something together)
+  trim: (versions) => versions, // (...so they are all kept)
   delay: 0, // a button press is saved straight away, so another device follows within a moment
 }
 

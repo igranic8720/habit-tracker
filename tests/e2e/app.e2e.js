@@ -299,6 +299,59 @@ test('past midnight the app moves on to the new day, even with the server away',
   await until(() => app.read('checklist', 'vit.json').doneAt[tomorrowKey] && vitTick(), 'both days’ ticks to be saved', 45000)
 })
 
+test('a workout still being timed at midnight can be finished, and stays on the day it began', async () => {
+  const page = await open('#/workouts')
+  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime()
+  const tomorrowKey = iso(new Date(midnight))
+  // the page's clock, set to so many seconds from midnight
+  await page.run(`(() => { const Real = Date; window.shift = 0; const at = () => Real.now() + window.shift; window.Date = class extends Real { constructor(...a) { if (a.length) super(...a); else super(at()) } static now() { return at() } } })()`)
+  const clock = (seconds) => page.run(`window.shift = ${midnight} + ${seconds * 1000} - (Date.now() - window.shift); window.dispatchEvent(new Event('focus'))`)
+  await clock(-60)
+  await page.click(button('Start workout'))
+  await until(() => app.read('time', 'sessions.json').runningTimer, 'the workout timer')
+  await clock(120)
+  await page.see(`document.querySelector('.diary-today').innerText.toLowerCase().includes('started before midnight')`)
+  assert.equal(await page.run(`!!(${button('Change plan')} || ${button('Clear')})`), false)
+  // At a glance still shows it, and Plans won't start another over it
+  await page.run(`location.hash = '#/'`)
+  await page.see(`document.querySelector('.glance-workout strong')?.innerText === 'Climb'`)
+  await page.run(`location.hash = '#/workouts/plans'`)
+  await page.see(`${button('Do today')}?.disabled === true`)
+  await page.run(`location.hash = '#/workouts'`)
+  for (const n of [0, 1]) await page.click(`${exercise('Board')}.querySelectorAll('.climb-btn.sent')[${n}]`)
+  for (const n of [0, 1]) await page.click(`${exercise('Plank')}.querySelectorAll('.wl-ok')[${n}]`)
+  // the last set stops the timer: the workout is filed where it began, and the app moves to the new day
+  await until(() => app.read('workouts', 'log.json')[today].trackedSessions?.length === 1, 'the time, filed on the day it began')
+  await until(() => app.read('time', 'sessions.json').runningTimer === null, 'the timer to stop')
+  assert.ok(app.read('workouts', 'log.json')[today].exercises.every((e) => e.sets.every((s) => s.done)))
+  assert.equal(app.read('workouts', 'log.json')[tomorrowKey], undefined)
+  await page.see(`!!document.querySelector('.diary-today .wc-title') && !document.querySelector('.wl-ex')`, 'the new day’s chooser')
+  noErrors(page)
+})
+
+test('only what changed is kept on the device while a save waits', async () => {
+  const log = {}
+  for (let i = 1; i <= 300; i++) log[iso(new Date(now.getFullYear() - 2, 0, i))] = { name: 'Climb', plan: 'p1', cycle: null, entries: [{ exercise: 'Board', sets: [{ grade: 'V3', sent: true, done: true }] }] }
+  const w = await app.api('workouts')
+  await app.api('workouts', { plans: w.plans, cycles: [], active: null, log: { ...w.log, ...log } })
+  const page = await open('#/workouts')
+  await page.see(`!!document.querySelector('.quick-note')`)
+  await app.down()
+  try {
+    await page.fill(`document.querySelector('.quick-note')`, 'kept on the device')
+    await saveText(page, 'Not saved yet')
+    const size = await page.run(`${waiting}.reduce((n, k) => n + localStorage.getItem(k).length, 0)`)
+    assert.ok(size > 0 && size < 2000, `${size} characters`)
+    await closeAll()
+  } finally {
+    await app.up()
+  }
+  const again = await open('#/workouts')
+  await until(() => app.read('workouts', 'log.json')[today].note === 'kept on the device', 'the note to be saved')
+  assert.equal(Object.keys(app.read('workouts', 'log.json')).length, 301)
+  noErrors(again)
+})
+
 test('on a phone nothing scrolls sideways, and no month name shows cut off on a year graph', async () => {
   for (const hash of [...PAGES, '#/timeline', '#/habits/dashboard', '#/workouts/graphs']) {
     await closeAll()

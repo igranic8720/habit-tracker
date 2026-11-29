@@ -10,6 +10,7 @@ import TimeYear from '../components/time/TimeYear.jsx'
 import { useCalendarRange } from '../hooks/useCalendar.js'
 import { AHEAD } from '../lib/calendar.js'
 import { habitColor, habitName, isCheck } from '../lib/habits.js'
+import { workoutDay } from '../lib/session.js'
 import { nextDay } from '../lib/time.js'
 import { YEAR, todayKey } from '../lib/dates.js'
 import SubTabs from '../components/shared/SubTabs.jsx'
@@ -41,7 +42,8 @@ export default function GlancePage({ t, map, habits, w, firstDay, sub, onHabitNo
       </div>
     )
   }
-  const workout = w.log[todayKey]
+  const workoutKey = workoutDay(w.log, t.running) // today's, or one still being timed since before midnight
+  const workout = w.log[workoutKey]
   return (
     <div className={`workspace two glance show-${sub === 'timeline' ? 'timeline' : 'overview'}`}>
       {/* phones: the page is one column, so it splits into two tabs, like Workouts (wide screens show both columns) */}
@@ -62,7 +64,7 @@ export default function GlancePage({ t, map, habits, w, firstDay, sub, onHabitNo
                 onHabitNote={onHabitNote}
                 onHabitCheck={onHabitCheck}
                 onWorkoutNote={(text) =>
-                  w.patchDay(todayKey, (d) => {
+                  w.patchDay(workoutKey, (d) => {
                     const { note: _old, ...others } = d // the same note as on the Workouts page
                     return text.trim() ? { ...others, note: text } : others
                   })

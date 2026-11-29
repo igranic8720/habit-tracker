@@ -9,7 +9,7 @@ import '../manage.css'
 
 // the Plans tab: your named workouts, and where you create and edit them
 // taken: Map<colour, who uses it> (every habit and plan has its own colour)
-export default function PlansView({ w, taken, names, hasSessionToday, onDo }) {
+export default function PlansView({ w, taken, names, blocked, onDo }) {
   const [editing, setEditing] = useState(null) // a plan being created / edited, or null
   const full = freeColor([...taken.keys()]) === null // no free colour for another plan
   const fullTip = 'All 28 colours are in use (each habit and plan has its own). Delete a habit or plan to add another.'
@@ -68,7 +68,7 @@ export default function PlansView({ w, taken, names, hasSessionToday, onDo }) {
                   </span>
                 </div>
                 <div className="pv-buttons">
-                  <button type="button" className="btn btn-sm" disabled={hasSessionToday} title={hasSessionToday ? 'Today already has a workout: change it on the Today tab first' : 'Start this plan today'} onClick={() => onDo(p)}>
+                  <button type="button" className="btn btn-sm" disabled={!!blocked} title={blocked ?? 'Start this plan today'} onClick={() => onDo(p)}>
                     Do today
                   </button>
                   <button type="button" className="btn btn-sm" onClick={() => setEditing(structuredClone(p))}>

@@ -13,8 +13,9 @@ import { useSessions } from './hooks/useSessions.js'
 import { useTime } from './hooks/useTime.js'
 import { useToday } from './hooks/useToday.js'
 import { useWorkouts } from './hooks/useWorkouts.js'
-import { YEAR, todayKey } from './lib/dates.js'
+import { YEAR } from './lib/dates.js'
 import { browsableYears } from './lib/habits.js'
+import { workoutDay } from './lib/session.js'
 import { startFrom } from './lib/shame.js'
 import { habitViews } from './lib/time.js'
 import { diaryOf } from './lib/workouts.js'
@@ -65,7 +66,7 @@ export default function App() {
         ) : page === 'glance' ? (
           <>
             <Pomodoro />
-            <GlanceStats map={timeByDay} habits={active} workout={w.log[todayKey]} />
+            <GlanceStats map={timeByDay} habits={active} workout={w.log[workoutDay(w.log, t.running)]} />
           </>
         ) : (
           <HeaderStats habits={active} year={year} since={since} />

@@ -6,6 +6,7 @@ import WorkoutDiary from '../components/workouts/today/WorkoutDiary.jsx'
 import WorkoutTabs from '../components/workouts/WorkoutTabs.jsx'
 import { todayKey } from '../lib/dates.js'
 import { newSession } from '../lib/plans.js'
+import { workoutDay } from '../lib/session.js'
 import { exerciseNames } from '../lib/workouts.js'
 
 // the Workouts page: your own graphs pinned left; on the right Today / Plans / Cycles. Phones (one column): the graphs are a
@@ -21,6 +22,8 @@ export default function WorkoutsPage({ w, diary, time, year, sub, taken, since }
       </div>
     )
   }
+  // why a plan can't be started today, if it can't
+  const blocked = workoutDay(w.log, time?.running) !== todayKey ? 'Finish the workout that is running first' : w.log[todayKey] ? 'Today already has a workout: change it on the Today tab first' : null
   const doToday = (plan) => {
     w.setDay(todayKey, newSession(plan, w, diary, todayKey))
     location.hash = '#/workouts'
@@ -33,7 +36,7 @@ export default function WorkoutsPage({ w, diary, time, year, sub, taken, since }
       <div className="habits-pane">
         <WorkoutTabs sub={sub} />
         {sub === 'plans' ? (
-          <PlansView w={w} taken={taken} names={exerciseNames(diary)} hasSessionToday={!!w.log[todayKey]} onDo={doToday} />
+          <PlansView w={w} taken={taken} names={exerciseNames(diary)} blocked={blocked} onDo={doToday} />
         ) : sub === 'cycles' ? (
           <CyclesView w={w} />
         ) : (

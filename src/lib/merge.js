@@ -31,7 +31,7 @@ export function merge(base, mine, theirs, { clash = () => {}, key } = {}) {
       return ids.map((id) => child(id, (list) => list?.find((x) => x.id === id))).filter((x) => x !== undefined)
     }
     // the same exercises / sets in the same places
-    if ([base, mine, theirs].every((l) => Array.isArray(l) && l.length === mine.length) && mine.every((x, i) => x?.exercise === base[i]?.exercise && x?.exercise === theirs[i]?.exercise)) {
+    if (Array.isArray(mine) && [base, theirs].every((l) => Array.isArray(l) && l.length === mine.length) && mine.every((x, i) => x?.exercise === base[i]?.exercise && x?.exercise === theirs[i]?.exercise)) {
       return mine.map((_, i) => child(i, (list) => list?.[i]))
     }
     if (isRecord(mine) && isRecord(theirs) && (base === undefined || isRecord(base))) {
@@ -45,6 +45,33 @@ export function merge(base, mine, theirs, { clash = () => {}, key } = {}) {
   }
   clash()
   return theirs
+}
+
+// What needs keeping to merge later: only where the versions (the data a device had, what it changed it to, and what it has
+// sent) differ. Whatever is the same in all of them is left out of every one, and merge() then takes it from the server's
+// copy. Returns the versions in the order given.
+export function trim(versions, key) {
+  if (WHOLE.includes(key)) return versions
+  if (versions.every(isIdList)) {
+    const byId = versions.map((list) => new Map(list.map((x) => [x.id, x])))
+    const out = versions.map(() => [])
+    for (const id of new Set(byId.flatMap((m) => [...m.keys()]))) {
+      const items = byId.map((m) => m.get(id))
+      if (items.some((x) => x === undefined)) items.forEach((x, v) => x !== undefined && out[v].push(x)) // added or removed: whole
+      else if (!items.every((x) => same(x, items[0]))) trim(items).forEach((x, v) => out[v].push({ id, ...x }))
+    }
+    return out
+  }
+  if (versions.every(isRecord)) {
+    const out = versions.map(() => ({}))
+    for (const k of new Set(versions.flatMap(keys))) {
+      const values = versions.map((o) => o[k])
+      if (values.some((x) => x === undefined)) values.forEach((x, v) => x !== undefined && (out[v][k] = x))
+      else if (!values.every((x) => same(x, values[0]))) trim(values, k).forEach((x, v) => (out[v][k] = x))
+    }
+    return out
+  }
+  return versions // a value, or a list of sets / exercises / days, which goes by position: whole
 }
 
 // for a document that only means something as a whole (the Pomodoro's state)

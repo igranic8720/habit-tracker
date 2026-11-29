@@ -1,6 +1,7 @@
 // Changes the server hasn't confirmed are also kept on this device (localStorage), so closing or reloading the page, or the
 // phone dropping it, doesn't lose them: the next visit merges them in and saves them (see useAutosave and merge.js).
-// One record per store per open page: { at, base, sent: [{ seq, data }] (saves with no answer yet), mine }.
+// One record per store per open page: { at, base, sent: [{ seq, data }] (saves with no answer yet), mine }, where base,
+// each data and mine hold only the parts that differ between them (merge.js trim), not the whole store.
 const prefix = (store) => `unsaved:${store}:`
 
 function box() {

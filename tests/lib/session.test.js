@@ -1,7 +1,8 @@
 // editing today's session in the set editor
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { changeSet, nextSet, openCount, prIndexes } from '../../src/lib/session.js'
+import { newDay } from '../../src/lib/dates.js'
+import { changeSet, nextSet, openCount, prIndexes, workoutDay } from '../../src/lib/session.js'
 
 const S = (weight, reps, done = false) => ({ weight, reps, done })
 
@@ -36,4 +37,17 @@ test('climbs: a grade change carries to the problems not logged yet; whether one
   assert.deepEqual(changeSet(sets, 0, { grade: 'V6' }).map((s) => s.grade), ['V6', 'V6', 'V6'])
   const logged = changeSet(sets, 0, { sent: true, done: true })
   assert.deepEqual(logged.map((s) => [s.sent, s.done]), [[true, true], [false, false], [false, false]])
+})
+
+test('the workout in hand: today’s, or one still being timed that began before midnight', () => {
+  newDay(new Date(2027, 0, 1, 0, 30))
+  const started = new Date(2026, 11, 31, 23, 30).getTime()
+  const now = new Date(2027, 0, 1, 0, 30).getTime()
+  const log = { '2026-12-31': {} }
+  const timer = { kind: 'workout', start: started }
+  assert.equal(workoutDay(log, timer, now), '2026-12-31')
+  assert.equal(workoutDay(log, null, now), '2027-01-01') // stopped
+  assert.equal(workoutDay(log, { ...timer, kind: 'habit' }, now), '2027-01-01')
+  assert.equal(workoutDay({}, timer, now), '2027-01-01') // no workout on that day
+  assert.equal(workoutDay(log, timer, started + 7 * 3600000), '2027-01-01') // forgotten
 })

@@ -1,15 +1,15 @@
-import { todayKey } from '../lib/dates.js'
 import { adjustRest, finishOn, shownRest, startOn, startRest, stopOn, stopRest } from '../lib/countdown.js'
-import { openCount } from '../lib/session.js'
+import { openCount, workoutDay } from '../lib/session.js'
 import { useNow } from './useNow.js'
 
-// today's countdowns (lib/countdown.js): what is showing, and what its buttons and a ticked set do. The workout's timer stops
+// the countdowns of the workout in hand (lib/countdown.js): what is showing, and what its buttons and a ticked set do. The workout's timer stops
 // by itself with the last set.
 export function useCountdown(w, time) {
-  const session = w.log[todayKey]
+  const key = workoutDay(w.log, time?.running)
+  const session = w.log[key]
   const timing = time?.running?.kind === 'workout'
   const now = useNow(!!session?.rest, 2000)
-  const change = (fn, ...args) => w.patchDay(todayKey, (day) => fn(day, ...args))
+  const change = (fn, ...args) => w.patchDay(key, (day) => fn(day, ...args))
 
   return {
     on: session?.on ?? null,

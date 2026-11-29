@@ -9,6 +9,7 @@ import TodayNote from '../../shared/TodayNote.jsx'
 import ExerciseProgress from '../ExerciseProgress.jsx'
 import { useCountdown } from '../../../hooks/useCountdown.js'
 import TimerBar from './TimerBar.jsx'
+import { workoutDay } from '../../../lib/session.js'
 import TimerButton from '../../time/TimerButton.jsx'
 import WorkoutDay from '../WorkoutDay.jsx'
 import WorkoutChooser from './WorkoutChooser.jsx'
@@ -24,7 +25,10 @@ export default function WorkoutDiary({ w, diary, time, year, since }) {
   const todayRef = useRef(null)
   const [choosing, setChoosing] = useState(false) // the plan picker, reopened from a loaded workout
 
-  const session = w.log[todayKey]
+  // the workout in hand: today's, or one still being timed that began before midnight (carried)
+  const key = workoutDay(w.log, time?.running)
+  const carried = key !== todayKey
+  const session = w.log[key]
   const cycle = w.cycles.find((c) => c.id === w.active)
   const status = cycle ? cycleStatus(cycle, w.plans, w.log) : null
   const inYear = (k) => k.startsWith(`${year}-`)
@@ -33,38 +37,38 @@ export default function WorkoutDiary({ w, diary, time, year, since }) {
   // the history lists every day with a ticked set or a note, newest first
   const keys = [...new Set([...diary.days, ...Object.keys(diary.notes)])].filter(inYear)
   const history = keys
-    .filter((k) => !(year === YEAR && k === todayKey))
+    .filter((k) => !(year === YEAR && k === key))
     .sort((a, b) => b.localeCompare(a))
     .map((k) => {
       const d = w.log[k]
       return [k, [d.name, ...describe(d.entries).map((l) => `${l.exercise}: ${l.text}`), d.note].filter(Boolean).join('\n')]
     })
-  const sel = selected && inYear(selected) && selected <= todayKey ? selected : null
+  const sel = selected && selected !== key && inYear(selected) && selected <= todayKey ? selected : null
 
   // loading a plan for today (its sets pre-filled, weights from last time) or a blank freestyle workout. It replaces whatever
   // today had; only ticked sets are worth a question first. Today's note is kept.
   const load = (plan, step) => {
     if (session && hasSets(session.entries) && !confirm(`Replace today’s workout with ${plan ? `“${plan.name}”` : 'a freestyle workout'}? The sets you ticked are cleared; your note is kept.`)) return
-    const next = newSession(plan, w, diary, todayKey, step)
-    w.setDay(todayKey, { ...next, ...(session?.note ? { note: session.note } : {}), ...(session?.sessions ? { sessions: session.sessions } : {}) }) // note and tracked time are kept
+    const next = newSession(plan, w, diary, key, step)
+    w.setDay(key, { ...next, ...(session?.note ? { note: session.note } : {}), ...(session?.sessions ? { sessions: session.sessions } : {}) }) // note and tracked time are kept
     setChoosing(false)
   }
-  const setEntries = (entries) => w.patchDay(todayKey, (d) => ({ ...d, entries }))
+  const setEntries = (entries) => w.patchDay(key, (d) => ({ ...d, entries }))
   const setNote = (text) =>
-    w.patchDay(todayKey, (d) => {
+    w.patchDay(key, (d) => {
       const { note: _old, ...others } = d
       return text.trim() ? { ...others, note: text } : others
     })
   const clear = () => {
     if ((hasSets(session.entries) || session.note || session.sessions) && !confirm('Clear today’s workout? The sets you ticked, today’s note and the time tracked for it are removed.')) return
-    w.setDay(todayKey, null)
+    w.setDay(key, null)
   }
 
-  const pickDay = (key) => {
-    if (key === todayKey) {
+  const pickDay = (picked) => {
+    if (picked === key) {
       setSelected(null)
       todayRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-    } else setSelected(key === sel ? null : key)
+    } else setSelected(picked === sel ? null : picked)
   }
   const sc = session && w.cycles.find((c) => c.id === session.cycle)
   // each day takes its plan's colour (freestyle days and deleted plans stay blue)
@@ -74,7 +78,7 @@ export default function WorkoutDiary({ w, diary, time, year, since }) {
   const timing = time?.running?.kind === 'workout'
   const started = !!session && (timing || (session.sessions?.length ?? 0) > 0 || hasSets(session.entries))
   const busy = time?.running && !timing ? time.running.label : null // another timer is running
-  const what = session && { kind: 'workout', ref: null, label: session.name || 'Workout', color: planColor(planOf(todayKey)) }
+  const what = session && { kind: 'workout', ref: null, label: session.name || 'Workout', color: planColor(planOf(key)) }
   // the countdowns (time on, rest) shown in the one pinned bar
   const { on, resting, startOn, stopOn, finishOn, stopRest, adjustRest, ticked } = useCountdown(w, time)
   // the key under the heatmap: an empty square, then one coloured square per plan (and grey for freestyle days, when there are any)
@@ -108,7 +112,7 @@ export default function WorkoutDiary({ w, diary, time, year, since }) {
 
       {year === YEAR && (
         <div ref={todayRef} className="diary-today">
-          {(!session || choosing) && (
+          {(!session || (choosing && !carried)) && (
             <WorkoutChooser w={w} cycle={cycle} status={status} session={session} onLoad={load} onCancel={session ? () => setChoosing(false) : undefined} />
           )}
           {session && on ? (
@@ -119,25 +123,28 @@ export default function WorkoutDiary({ w, diary, time, year, since }) {
           {session && (
             <>
               <WorkoutLog
-                color={planColor(planOf(todayKey))}
+                color={planColor(planOf(key))}
                 title={session.name}
-                tag={[sc ? `${sc.name} · day ${resolveStep(sc, session) + 1} of ${sc.steps.length}` : session.plan ? 'Plan' : 'Freestyle'].join(' · ')}
+                tag={[sc ? `${sc.name} · day ${resolveStep(sc, session) + 1} of ${sc.steps.length}` : session.plan ? 'Plan' : 'Freestyle', carried && 'started before midnight'].filter(Boolean).join(' · ')}
                 action={
                   <>
                     {started && <TimerButton t={time} what={what} label="Start workout" />}
-                    {!choosing && (
+                    {/* a workout carried past midnight is only to be finished */}
+                    {!carried && !choosing && (
                       <button type="button" className="btn btn-sm" onClick={() => setChoosing(true)}>
                         Change plan
                       </button>
                     )}
-                    <button type="button" className="btn btn-sm" onClick={clear}>
-                      Clear
-                    </button>
+                    {!carried && (
+                      <button type="button" className="btn btn-sm" onClick={clear}>
+                        Clear
+                      </button>
+                    )}
                   </>
                 }
                 entries={session.entries}
-                lastTime={(name) => lastTime(diary, name, todayKey)}
-                bestBefore={(name) => bestBefore(diary, name, todayKey)}
+                lastTime={(name) => lastTime(diary, name, key)}
+                bestBefore={(name) => bestBefore(diary, name, key)}
                 onChange={setEntries}
                 activeOn={on}
                 onTimeOn={startOn}
@@ -161,7 +168,7 @@ export default function WorkoutDiary({ w, diary, time, year, since }) {
                   </div>
                 }
               />
-              <TodayNote note={session.note ?? ''} onNote={setNote} />
+              <TodayNote note={session.note ?? ''} onNote={setNote} {...(carried ? { label: 'Note for this workout', placeholder: 'Add a note for this workout…' } : {})} />
             </>
           )}
         </div>

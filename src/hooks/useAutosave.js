@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { newId } from '../lib/habits.js'
-import { merge, same } from '../lib/merge.js'
+import { merge, same, trim } from '../lib/merge.js'
 import { confirmedBase, forget, keep, keyOf, waiting } from '../lib/unsaved.js'
 import { DATA_CHANGE } from './useLiveUpdates.js'
 
@@ -21,7 +21,7 @@ const TIMEOUT = 15000
 //  - a change saved on another device is loaded as soon as the server announces it (live updates), unless this copy is in the
 //    middle of saving its own change: that save is checked against the server's version, so it never overwrites the newer one
 // fromServer(body) -> data;  toServer(data) -> body;  fix(data) -> [data, needsSave] tidies freshly loaded data
-export function useAutosave(url, { fromServer, toServer, fix = (d) => [d, false], merge: combine = merge, delay = 300 }) {
+export function useAutosave(url, { fromServer, toServer, fix = (d) => [d, false], merge: combine = merge, trim: cut = trim, delay = 300 }) {
   const [data, setData] = useState(null)
   const [status, setStatus] = useState('loading') // loading | ready | failed
   const [saveState, setSaveState] = useState('idle') // idle | saving | saved | conflict | error (trying again) | rejected
@@ -37,11 +37,15 @@ export function useAutosave(url, { fromServer, toServer, fix = (d) => [d, false]
   const retry = useRef({ timer: null, wait: FIRST_RETRY, failing: false })
   const refused = useRef(false) // the server won't take this data: trying again is no use
   const clashed = useRef(false) // a merge had to drop one of our changes
-  const opts = useRef({ fromServer, toServer, fix, combine })
+  const opts = useRef({ fromServer, toServer, fix, combine, cut })
   const missed = useRef(false) // a change was announced while the first load was still on its way
   const name = url.split('/').pop() // '/api/habit' -> 'habit'
 
-  const remember = useCallback(() => keep(name, page, { base: base.current, sent: sent.current, mine: latest.current }), [name, page])
+  // keeps the changes on this device (only the parts that differ from what the server had)
+  const remember = useCallback(() => {
+    const [from, mine, ...data] = opts.current.cut([base.current, latest.current, ...sent.current.map((s) => s.data)])
+    return keep(name, page, { base: from, mine, sent: sent.current.map((s, i) => ({ seq: s.seq, data: data[i] })) })
+  }, [name, page])
 
   // from: pages whose latest received save the server should tell us
   const get = useCallback(async (from = []) => {

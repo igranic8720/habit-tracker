@@ -58,6 +58,15 @@ test('a timer is never half one and half another', () => {
   assert.deepEqual(merge({ running: null }, { running: run('a', 1) }, { running: run('b', 2) }).running, run('b', 2))
 })
 
+test('a list one side removed altogether and the other changed: the saved one wins', () => {
+  const day = (sessions) => (sessions ? { name: 'a', sessions } : { name: 'a' })
+  const s = (start) => [{ id: 's', start }]
+  assert.deepEqual(merge(day(s(1)), day(), day(s(2))), day(s(2)))
+  assert.deepEqual(merge(day(s(1)), day(s(2)), day()), day())
+  const e = (sets) => (sets ? { exercise: 'a', sets } : { exercise: 'a' })
+  assert.deepEqual(merge(e([1]), e(), e([2])), e([2]))
+})
+
 test('from a save that arrived, anything undone elsewhere stays undone', () => {
   const timer = { kind: 'other', label: 'Phone', start: 1 }
   assert.equal(merge({ running: timer }, { running: timer }, { running: null }).running, null)
