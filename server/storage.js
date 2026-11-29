@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { announce } from './events.js'
+import { lastReceived, noteReceived } from './received.js'
 
 // pieces shared by the habit store and the workout store: where data lives, safe writes, and reading a JSON request
 export const DATA = path.resolve(process.env.HABIT_DATA_DIR ?? 'data')
@@ -81,10 +82,12 @@ export function withJsonBody(req, res, handle) {
   })
 }
 
-// GET -> { ...load(), version }    POST { ...data, version } -> saves it, replies { ok, version }
+// GET -> { ...load(), version }    POST { ...data, version, from?, seq? } -> saves it, replies { ok, version }
+// from names the open copy of the app that is saving and seq numbers its saves; GET ?from=a,b also answers
+// received: { a: seq, b: seq }, the latest save taken from each (see received.js).
 // The version is a fingerprint of the files on disk. A save must name the version it started from: if the files changed
 // since (another device or tab saved first), it is refused with 409 and nothing is written, so a stale copy can never
-// overwrite newer data. The app then reloads the newer data.
+// overwrite newer data. The app then merges its changes into the newer data. Bad data is 400; failing to write it is 500.
 // name: the store's name in live updates ('habit', 'workouts', 'time').
 // A plain (req, res) handler, used by both the Vite dev server (dev-plugin.js) and the production server (index.js).
 export function dataApi({ name, load, isValid, save, version }) {
@@ -92,16 +95,32 @@ export function dataApi({ name, load, isValid, save, version }) {
     res.setHeader('Content-Type', 'application/json')
     res.setHeader('Cache-Control', 'no-store')
     if (req.method === 'GET') {
-      const data = load() // (may migrate older files first, so the version is taken after)
-      res.end(JSON.stringify({ ...data, version: version() }))
+      const asked = new URL(req.url, 'http://localhost').searchParams.get('from')?.split(',').filter((p) => ID.test(p)).slice(0, 20)
+      const received = asked && Object.fromEntries(asked.map((p) => [p, lastReceived(p)]))
+      res.end(JSON.stringify({ ...load(), version: version(), ...(received ? { received } : {}) }))
     } else if (req.method === 'POST') {
-      withJsonBody(req, res, ({ version: base, ...data }) => {
-        if (base !== version()) {
+      withJsonBody(req, res, ({ version: base, from, seq, ...data }) => {
+        const numbered = typeof from === 'string' && ID.test(from) && Number.isInteger(seq) && seq > 0
+        // out of date, or a save that was held up until a later one from the same page had been taken
+        if (base !== version() || (numbered && seq <= lastReceived(from))) {
           res.statusCode = 409
           return { ok: false, conflict: true }
         }
         if (!isValid(data)) throw new Error('invalid data')
-        save(data)
+        try {
+          save(data)
+        } catch (err) {
+          console.error(`[${name}] could not save: ${err.message}`)
+          res.statusCode = 500
+          return { ok: false }
+        }
+        if (numbered) {
+          try {
+            noteReceived(from, seq)
+          } catch (err) {
+            console.error(`[${name}] saved, but could not note it: ${err.message}`)
+          }
+        }
         const now = version()
         announce(name, now) // the other devices reload it (see events.js)
         return { ok: true, version: now }

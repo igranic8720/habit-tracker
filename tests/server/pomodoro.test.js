@@ -10,6 +10,21 @@ const { pomodoroApi } = await import('../../server/pomodoro.js')
 const api = await serve(pomodoroApi)
 after(() => api.close())
 
+test('a save the server can’t write is its own fault (500: the app tries again), not bad data', async () => {
+  const { version: _before, ...state } = await api.get('/api/pomodoro')
+  const dir = path.join(DATA, 'pomodoro')
+  fs.rmSync(dir, { recursive: true, force: true })
+  fs.writeFileSync(dir, 'in the way')
+  const log = console.error
+  console.error = () => {}
+  try {
+    assert.equal((await api.post('/api/pomodoro', { ...state, version: (await api.get('/api/pomodoro')).version })).status, 500)
+  } finally {
+    console.error = log
+    fs.rmSync(dir)
+  }
+})
+
 test('starts at 25 / 5, not running; a press is saved and read back', async () => {
   const first = await api.get('/api/pomodoro')
   assert.deepEqual({ ...first, version: undefined }, { focusMins: 25, breakMins: 5, runningSince: null, elapsedMs: 0, version: undefined })

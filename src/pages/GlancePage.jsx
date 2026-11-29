@@ -25,7 +25,9 @@ const TABS = [
 // on the right (its own narrow column) the chosen day's timeline. Pick a day in any of them.
 // firstDay: Jan 1 of the earliest year with anything tracked (nothing before it can be browsed)
 export default function GlancePage({ t, map, habits, w, firstDay, sub, onHabitNote, onHabitCheck, since }) {
-  const [day, setDay] = useState(todayKey)
+  const [picked, setPicked] = useState(null) // the chosen day; null: today, whichever that is
+  const day = picked ?? todayKey
+  const setDay = (key) => setPicked(key === todayKey ? null : key)
   // the whole synced calendar (30 days back to 60 ahead) is loaded once, so picking another day shows it at once: nothing
   // reloads, and the agenda never blinks out (which made the page jump)
   const cal = useCalendarRange(nextDay(todayKey, -30), nextDay(todayKey, AHEAD + 1))

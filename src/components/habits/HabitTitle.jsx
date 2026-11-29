@@ -12,7 +12,7 @@ export default function HabitTitle({ habit, taken, onChange, logOpen, onToggleLo
       <input
         className="name"
         value={habit.name}
-        placeholder={habit.type === 'strength' ? 'Name this workout…' : 'Name this habit…'}
+        placeholder="Name this habit…"
         aria-label="Habit name"
         maxLength={60}
         onChange={(e) => onChange({ ...habit, name: e.target.value })}

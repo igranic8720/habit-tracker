@@ -1,3 +1,4 @@
+import { mergeWhole } from '../lib/merge.js'
 import { POMODORO } from '../lib/pomodoro.js'
 import { useAutosave } from './useAutosave.js'
 
@@ -5,6 +6,7 @@ import { useAutosave } from './useAutosave.js'
 const options = {
   fromServer: ({ focusMins, breakMins, runningSince, elapsedMs }) => ({ focusMins, breakMins, runningSince, elapsedMs }),
   toServer: (d) => d,
+  merge: mergeWhole, // (its fields only mean something together)
   delay: 0, // a button press is saved straight away, so another device follows within a moment
 }
 

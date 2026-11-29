@@ -1,4 +1,4 @@
-// the habit store: one JSON file per habit, soft delete, legacy migration, validation and the version check
+// the habit store: one JSON file per habit, soft delete, validation and the version check
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -7,22 +7,11 @@ import { ls, serve, tempDataDir } from '../helpers.js'
 
 const DATA = tempDataDir()
 const HABITS = path.join(DATA, 'habits')
-// an old single-file habit.json, from the very first version
-fs.writeFileSync(path.join(DATA, 'habit.json'), JSON.stringify({ days: ['2026-01-01', '2026-01-02'] }))
 const { habitApi } = await import('../../server/habits.js')
 const api = await serve(habitApi)
 after(() => api.close())
 
 const habit = (id, extra = {}) => ({ id, name: id, color: 'red', days: [], notes: {}, ...extra })
-
-test('the old single habit.json is migrated to a habit file, and kept as habit.json.migrated', async () => {
-  const { habits, version } = await api.get('/api/habit')
-  assert.equal(habits.length, 1)
-  assert.equal(habits[0].days, undefined) // done days are worked out from time now: old ticked days are not kept
-  assert.ok(fs.existsSync(path.join(DATA, 'habit.json.migrated')))
-  assert.ok(!fs.existsSync(path.join(DATA, 'habit.json')))
-  assert.match(version, /^[0-9a-f]{16}$/)
-})
 
 test('saving writes one tidy file per habit, in order, and returns the new version', async () => {
   const { version } = await api.get('/api/habit')

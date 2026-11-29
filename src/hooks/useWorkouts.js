@@ -2,7 +2,7 @@ import { withColors } from '../lib/plans.js'
 import { useAutosave } from './useAutosave.js'
 
 const EMPTY = { plans: [], cycles: [], active: null, log: {} }
-// plans with a retired colour get a current one
+// plans without a valid colour get one
 const fix = (d) => {
   const plans = withColors(d.plans)
   return [{ ...d, plans }, plans.some((p, i) => p !== d.plans[i])]

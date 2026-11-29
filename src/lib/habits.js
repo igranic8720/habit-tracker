@@ -9,9 +9,7 @@ export const COLORS = [
 
 // the first colour none of `used` has (after all 28, they repeat)
 export const firstFree = (used) => COLORS.find((c) => !used.includes(c)) ?? COLORS[used.length % COLORS.length]
-// colours from earlier palettes map to their nearest current colour; no colour gets a free one
-const RENAMED = { aqua: 'blue', purple: 'violet', indigo: 'navy', rose: 'wine', coral: 'peach', gold: 'yellow' }
-// every habit and every plan has a colour of its own: no two items share one. When some do (older data, another device), the first
+// every habit and every plan has a colour of its own: no two items share one. When some do (made on two devices), the first
 // claimant keeps it (habits in order, then plans; a blank starter habit last) and the others get a free colour. With all 28
 // taken there is nothing free, so the rest are left as they are.
 export function claimColors(habits, plans) {
@@ -44,7 +42,7 @@ export function recolor(list) {
   const used = list.map((x) => x.color).filter((c) => COLORS.includes(c))
   return list.map((x) => {
     if (COLORS.includes(x.color)) return x
-    const color = RENAMED[x.color] ?? firstFree(used)
+    const color = firstFree(used)
     used.push(color)
     return { ...x, color }
   })

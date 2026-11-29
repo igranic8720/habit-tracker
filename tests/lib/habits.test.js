@@ -1,4 +1,4 @@
-// habit helpers: the colour palette, recolouring older data, browsable years, new habits
+// habit helpers: the colour palette, colours, browsable years, new habits
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { YEAR } from '../../src/lib/dates.js'
@@ -9,8 +9,6 @@ test('28 colours, the first 14 as before, then 14 more from green; no duplicates
   assert.equal(new Set(COLORS).size, 28)
   assert.deepEqual(COLORS.slice(0, 6), ['red', 'orange', 'yellow', 'blue', 'violet', 'white'])
   assert.equal(COLORS[14], 'green')
-  // none of the retired names (they still turn into their nearest colour when old data is loaded)
-  assert.ok(!['aqua', 'purple', 'indigo', 'rose', 'coral', 'gold'].some((c) => COLORS.includes(c)))
 })
 
 test('the colour list matches what the server accepts', async () => {
@@ -25,9 +23,9 @@ test('a new habit or plan takes the first colour not in use', () => {
   assert.equal(firstFree(COLORS), 'red') // all used: they repeat
 })
 
-test('older colour names map to their nearest colour; none gets a free one; valid ones (green too, now) are untouched', () => {
-  const old = ['purple', 'indigo', 'rose', 'coral', 'gold', 'aqua', 'blue', 'green', undefined, 'nope'].map((color, i) => ({ id: String(i), color }))
-  assert.deepEqual(recolor(old).map((h) => h.color), ['violet', 'navy', 'wine', 'peach', 'yellow', 'blue', 'blue', 'green', 'red', 'orange'])
+test('anything without a valid colour gets a free one; valid ones are untouched', () => {
+  const list = [undefined, 'blue', 'nope', 'green'].map((color, i) => ({ id: String(i), color }))
+  assert.deepEqual(recolor(list).map((h) => h.color), ['red', 'blue', 'orange', 'green'])
   const ok = [{ id: 'a', color: 'magenta' }]
   assert.equal(recolor(ok)[0], ok[0]) // same object: nothing to save
 })

@@ -4,7 +4,7 @@ import { todayKey } from '../lib/dates.js'
 import { useChecklist } from './useChecklist.js'
 import { useHabits } from './useHabits.js'
 
-const RANK = { error: 4, conflict: 3, saving: 2, saved: 1, idle: 0 }
+const RANK = { rejected: 5, error: 4, conflict: 3, saving: 2, saved: 1, idle: 0 }
 // the most urgent of several save states (what the header shows)
 export const worstSave = (...states) => states.reduce((a, b) => (RANK[b] > RANK[a] ? b : a), 'idle')
 

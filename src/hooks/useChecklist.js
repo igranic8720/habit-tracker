@@ -3,7 +3,7 @@ import { firstFree, newCheck, recolor } from '../lib/habits.js'
 import { useAutosave } from './useAutosave.js'
 
 // checklist habits (ticked off by hand), loaded from and saved to /api/checklist: a store of their own, apart from the timed
-// habits (see useAutosave for how saving stays safe). Items with a retired colour get a current one.
+// habits (see useAutosave for how saving stays safe). Items without a valid colour get one.
 const fix = (items) => {
   const colored = recolor(items)
   return [colored, colored.some((h, i) => h !== items[i])]

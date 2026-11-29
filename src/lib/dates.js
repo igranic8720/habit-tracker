@@ -4,11 +4,17 @@ export const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', '
 export const iso = (d) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 
-export const today = new Date()
-today.setHours(0, 0, 0, 0)
-export const todayKey = iso(today)
-
-export const YEAR = today.getFullYear() // the current year
+// today (at midnight), its key and the current year. They move on when the date does (newDay, called by hooks/useToday.js,
+// which then has the app draw itself again): read them while drawing or handling a click, never keep a copy.
+export let today
+export let todayKey
+export let YEAR
+export function newDay(now = new Date()) {
+  today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+  todayKey = iso(today)
+  YEAR = today.getFullYear()
+}
+newDay()
 
 // every week (Sun–Sat) of a year; days outside that year are null
 export function buildGrid(year) {

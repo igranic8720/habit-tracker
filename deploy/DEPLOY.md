@@ -11,6 +11,7 @@ folder next to the compose file, so updating never touches it.
   checklist/*.json         one file per checklist habit
   time/ workouts/ ...      tracked time, plans, cycles and the training log
   */backups/               a daily copy of changed files (the last 14 of each)
+  received.json            which saves have arrived (so an unanswered one isn't applied twice)
 ```
 
 ## 1. Get an image published (once)

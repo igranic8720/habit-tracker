@@ -11,8 +11,11 @@ before(async () => {
   browser = await startBrowser()
 })
 after(async () => {
-  await browser?.stop()
-  app?.stop()
+  try {
+    await browser?.stop()
+  } finally {
+    await app?.stop()
+  }
 })
 
 const iso = (d) => d.toLocaleDateString('en-CA')
@@ -31,6 +34,7 @@ const closeAll = async () => {
 // the same data before every test
 beforeEach(async () => {
   await closeAll()
+  await browser.clearSite(app.url) // (changes one test left unsaved must not turn up in the next)
   await app.api('habit', { habits: [{ id: 'read', name: 'Read', color: 'blue', target: 30, notes: {} }] })
   await app.api('checklist', { items: [{ id: 'vit', name: 'Vitamins', color: 'yellow', checks: { [started]: startedAt }, notes: {} }] })
   await app.api('time', { running: null, sessions: [] })
@@ -190,6 +194,109 @@ test('without shared workers only tabs on screen hold a connection, and a hidden
   await wait(1500)
   assert.equal(await page.run(`window.chimes`), 0)
   noErrors(page)
+})
+
+const vitTick = () => app.read('checklist', 'vit.json').doneAt[today]
+const tickVitamins = (page) => page.click(`${row('Vitamins')}.querySelector('.glance-box')`)
+const saveText = (page, text) => page.see(`document.querySelector('.save-state')?.innerText.includes('${text}')`, `the header to say "${text}"`, 20000)
+const waiting = `Object.keys(localStorage).filter((k) => k.startsWith('unsaved:'))`
+
+test('a change made while the server is away is saved once it is back, without touching anything', async () => {
+  const page = await open('#/')
+  await page.see(`!!${row('Vitamins')}`)
+  await app.down()
+  try {
+    await tickVitamins(page)
+    await saveText(page, 'Not saved yet')
+  } finally {
+    await app.up()
+  }
+  await until(vitTick, 'the tick to be saved', 45000)
+  await page.see(`${waiting}.length === 0`, 'nothing left waiting')
+  assert.deepEqual(page.errors, [])
+})
+
+test('an unsaved change survives closing the page, and joins what was saved meanwhile', async () => {
+  const page = await open('#/')
+  await page.see(`!!${row('Vitamins')}`)
+  await app.down()
+  try {
+    await tickVitamins(page)
+    await saveText(page, 'Not saved yet')
+    await closeAll()
+  } finally {
+    await app.up()
+  }
+  assert.equal(vitTick(), undefined)
+  // another device adds a habit to the same store
+  const { items } = await app.api('checklist')
+  await app.api('checklist', { items: [...items, { id: 'floss', name: 'Floss', color: 'pink', checks: {}, notes: {} }] })
+  const again = await open('#/')
+  await until(vitTick, 'the kept tick to be saved')
+  assert.equal(app.read('checklist', 'floss.json').name, 'Floss')
+  await again.see(`!!${row('Floss')} && ${row('Vitamins')}.querySelector('.glance-box').getAttribute('aria-checked') === 'true'`)
+  await again.see(`${waiting}.length === 0`, 'nothing left waiting')
+  noErrors(again)
+})
+
+// a page whose next save reaches the server but whose reply never arrives; from then on it is cut off until window.cut = false
+const losesReply = `(() => { const real = window.fetch.bind(window); window.fetch = async (url, options) => { if (window.cut) throw new TypeError('offline'); const r = await real(url, options); if (window.lose && options?.method === 'POST') { window.lose = false; window.cut = true; throw new TypeError('reply lost') } return r } })()`
+const box = `${row('Vitamins')}.querySelector('.glance-box')`
+// ticks Vitamins on a page that loses the reply, then unticks it on "another device", leaving the file as it began
+async function tickedThenUndoneElsewhere() {
+  const page = await open('#/', undefined, losesReply)
+  await page.see(`!!${row('Vitamins')}`)
+  const { items } = await app.api('checklist')
+  await page.run(`window.lose = true`)
+  await tickVitamins(page)
+  await until(vitTick, 'the server to receive the tick')
+  await saveText(page, 'Not saved yet')
+  await app.api('checklist', { items })
+  assert.equal(vitTick(), undefined)
+  return page
+}
+
+test('a change that arrived, though its reply didn’t, stays undone once undone elsewhere', async () => {
+  const page = await tickedThenUndoneElsewhere()
+  await page.run(`window.cut = false; window.dispatchEvent(new Event('online'))`)
+  await page.see(`${box}.getAttribute('aria-checked') === 'false' && ${waiting}.length === 0`, 'the page to take the untick', 20000)
+  await wait(1000)
+  assert.equal(vitTick(), undefined)
+  noErrors(page)
+})
+
+test('…also when the page was closed before it could ask', async () => {
+  await tickedThenUndoneElsewhere()
+  await closeAll()
+  const again = await open('#/')
+  await again.see(`!!${row('Vitamins')} && ${waiting}.length === 0`, 'nothing left waiting')
+  await wait(1000)
+  assert.equal(vitTick(), undefined)
+  assert.equal(await again.run(`${box}.getAttribute('aria-checked')`), 'false')
+  noErrors(again)
+})
+
+test('past midnight the app moves on to the new day, even with the server away', async () => {
+  const page = await open('#/')
+  await page.see(`!!${row('Vitamins')}`)
+  const heading = () => page.run(`document.querySelector('header').innerText`)
+  const before = await heading()
+  const tomorrowKey = iso(new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1))
+  await app.down()
+  try {
+    await tickVitamins(page)
+    await saveText(page, 'Not saved yet')
+    // the clock passes midnight; the first touch afterwards must already count for the new day
+    await page.run(`(() => { const Real = Date; const later = () => Real.now() + 86400000; window.Date = class extends Real { constructor(...a) { if (a.length) super(...a); else super(later()) } static now() { return later() } }; window.marker = 1; ${box}.dispatchEvent(new Event('pointerdown', { bubbles: true })) })()`)
+    await page.see(`${box}.getAttribute('aria-checked') === 'false'`, 'the new day, not yet ticked')
+    await tickVitamins(page)
+    await page.see(`${box}.getAttribute('aria-checked') === 'true'`)
+    assert.notEqual(await heading(), before)
+    assert.equal(await page.run(`window.marker`), 1) // no reload
+  } finally {
+    await app.up()
+  }
+  await until(() => app.read('checklist', 'vit.json').doneAt[tomorrowKey] && vitTick(), 'both days’ ticks to be saved', 45000)
 })
 
 test('on a phone nothing scrolls sideways, and no month name shows cut off on a year graph', async () => {

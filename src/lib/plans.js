@@ -6,7 +6,7 @@ import { durText, hasSets, lastTime, topSet } from './workouts.js'
 // (also skipping colours in `taken`: the habits' colours, so no two items ever share one)
 export const nextColor = (plans, taken = []) => firstFree([...plans.map((p) => p.color), ...taken])
 export const newPlan = (plans = [], taken = []) => ({ id: newId(), name: '', color: nextColor(plans, taken), exercises: [newExercise()] })
-// plans with no colour, or one from an earlier palette, get one when loaded
+// plans with no valid colour get one when loaded
 export const withColors = recolor
 export const planColor = (plan) => plan?.color ?? 'gray' // a freestyle day, or a deleted plan: neutral grey, so it never looks like a plan
 export const newCycle = () => ({ id: newId(), name: '', steps: [] })

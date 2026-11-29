@@ -2,7 +2,7 @@ import { useEffect, useMemo } from 'react'
 import { claimColors, habitName } from '../lib/habits.js'
 
 // every habit and plan has its own colour: each picker has everyone else's colours crossed out (claims: colour -> who has it), and
-// duplicates (older data, another device) are given free colours. views: every habit as shown; habits: useAllHabits; w: useWorkouts
+// duplicates (made on two devices) are given free colours. views: every habit as shown; habits: useAllHabits; w: useWorkouts
 export function useColorClaims(views, habits, w) {
   const claims = useMemo(
     () => new Map([...views.map((h) => [h.color, `used by the habit “${habitName(h)}”`]), ...w.plans.map((p) => [p.color, `used by the plan “${p.name || 'Untitled'}”`])]),

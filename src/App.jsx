@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import HeaderStats from './components/header/HeaderStats.jsx'
 import PageHeader from './components/header/PageHeader.jsx'
 import GlanceStats from './components/header/GlanceStats.jsx'
@@ -7,11 +7,11 @@ import WorkoutStats from './components/header/WorkoutStats.jsx'
 import Panel from './components/shared/Panel.jsx'
 import { useAllHabits, worstSave } from './hooks/useAllHabits.js'
 import { useColorClaims } from './hooks/useColorClaims.js'
-import { useDayRollover } from './hooks/useDayRollover.js'
 import { useLiveUpdates } from './hooks/useLiveUpdates.js'
 import { useRoute } from './hooks/useRoute.js'
 import { useSessions } from './hooks/useSessions.js'
 import { useTime } from './hooks/useTime.js'
+import { useToday } from './hooks/useToday.js'
 import { useWorkouts } from './hooks/useWorkouts.js'
 import { YEAR, todayKey } from './lib/dates.js'
 import { browsableYears } from './lib/habits.js'
@@ -30,24 +30,16 @@ export default function App() {
   const t = useTime()
   useLiveUpdates() // what another device saves shows up here straight away
   const { page, sub } = useRoute()
-  const [year, setYear] = useState(YEAR)
+  useToday() // past midnight with the app still open, everything moves on to the new day
+  const [pickedYear, setPickedYear] = useState(null) // null: the current one, whichever that is
+  const year = pickedYear ?? YEAR
+  const setYear = (y) => setPickedYear(y === YEAR ? null : y)
   const { timeByDay, now, time } = useSessions(hb, w, t)
   const habits = useMemo(() => habitViews(hb.stored, hb.checklist, t.running, now), [hb.stored, hb.checklist, t.running, now])
   const claims = useColorClaims(habits, hb, w)
   const diary = useMemo(() => diaryOf(w.log), [w.log])
   // the day tracking started: nothing before it is counted, or clickable
   const since = useMemo(() => startFrom(timeByDay, hb.checklist, w.log), [timeByDay, hb.checklist, w.log])
-
-  // past midnight with the app still open: save what is pending, then reload so "today" is today
-  const { flush: flushHabits } = hb
-  const { flush: flushWorkouts } = w
-  const { flush: flushTime } = t
-  useDayRollover(
-    useCallback(async () => {
-      await Promise.all([flushHabits(), flushWorkouts(), flushTime()])
-      location.reload()
-    }, [flushHabits, flushWorkouts, flushTime]),
-  )
 
   if (hb.status === 'loading') return null
   if (hb.status === 'failed') {

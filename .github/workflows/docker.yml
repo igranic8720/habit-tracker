@@ -13,6 +13,7 @@ jobs:
   # never becomes an image)
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 10 # (it takes about a minute: anything much longer is stuck)
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4

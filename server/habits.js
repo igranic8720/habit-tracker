@@ -1,16 +1,13 @@
-import fs from 'node:fs'
 import path from 'node:path'
 import { DATA, DATE, ID, dataApi, validSessions, versionOf } from './storage.js'
 import { habitFromDisk, habitToDisk } from './diskformat.js'
 import { folderFiles, loadFolder, saveFolder } from './folders.js'
-import { migrateStrengthHabits } from './workouts.js'
 
 // One JSON file per habit: data/habits/<id>.json (with its tracked time, sessions: [{ id, start, end }], and its daily target in
 // minutes). The days it is done are not stored: the app works them out from its time and target (any `days` sent is dropped).
 // Checklist habits are a store of their own (checklist.js); one sent here with kind: 'check' is refused.
 // (set HABIT_DATA_DIR to use another folder, e.g. for tests)
 const DIR = path.join(DATA, 'habits')
-const LEGACY = path.join(DATA, 'habit.json') // the old single-file format
 
 function isValid(habits) {
   return (
@@ -48,25 +45,7 @@ const tidy = (h, order) => ({
 
 const save = (habits) => saveFolder(DIR, habits, (h, i) => habitToDisk(tidy(h, i))) // (on disk, by the names on screen: diskformat.js)
 
-// one-time: data/habit.json -> data/habits/<id>.json (the old file is renamed, not deleted)
-function migrateLegacy() {
-  if (!fs.existsSync(LEGACY) || fs.existsSync(DIR)) return
-  try {
-    let data = JSON.parse(fs.readFileSync(LEGACY, 'utf8'))
-    if (data.days) data = { habits: [{ id: 'habit-1', name: '', days: data.days }] } /* (its days are dropped: done is worked out now) */ // even older single-habit format
-    if (!isValid(data.habits)) throw new Error('legacy file has unexpected contents')
-    save(data.habits)
-    fs.renameSync(LEGACY, `${LEGACY}.migrated`)
-  } catch (err) {
-    console.warn(`[habits] could not migrate ${LEGACY}: ${err.message}`)
-  }
-}
-
-function load() {
-  migrateLegacy()
-  migrateStrengthHabits() // workouts moved to their own store: pull any earlier strength "habits" across first
-  return loadFolder(DIR, (h) => h?.type !== 'strength', 'habits').map(habitFromDisk) // (a strength file only remains here if its migration was refused)
-}
+const load = () => loadFolder(DIR, () => true, 'habits').map(habitFromDisk)
 
 // GET /api/habit -> { habits, version }   POST /api/habit { habits, version } -> saves them (see dataApi)
 export const habitApi = dataApi({

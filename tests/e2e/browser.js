@@ -25,14 +25,34 @@ export async function until(fn, what, timeout = 10000) {
   }
 }
 
+// ends a child process and waits until it has gone (it may have already)
+async function ended(child, kill) {
+  if (child.exitCode !== null || child.signalCode !== null) return
+  const gone = new Promise((r) => child.once('exit', r))
+  kill()
+  await gone
+}
+// a temporary folder that can't be removed (the browser still writing to it) is the system's to clear: never worth failing over
+function discard(dir) {
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+  } catch {
+    /* left in the temp folder */
+  }
+}
+
 export async function startApp() {
   if (!fs.existsSync(path.join(ROOT, 'dist', 'index.html'))) throw new Error('no build: run `npm run test:e2e` (it builds first)')
   const data = temp('data')
-  const env = { ...process.env, PORT: '0', HOST: '127.0.0.1', HABIT_DATA_DIR: data, MS_CLIENT_ID: '' }
-  const server = spawn(process.execPath, ['server/index.js'], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'inherit'] })
-  let out = ''
-  server.stdout.on('data', (d) => (out += d))
-  const port = await until(() => out.match(/:(\d+) \(data/)?.[1], 'the server')
+  const env = { ...process.env, HOST: '127.0.0.1', HABIT_DATA_DIR: data, MS_CLIENT_ID: '' }
+  let server
+  const launch = async (port = '0') => {
+    server = spawn(process.execPath, ['server/index.js'], { cwd: ROOT, env: { ...env, PORT: port }, stdio: ['ignore', 'pipe', 'inherit'] })
+    let out = ''
+    server.stdout.on('data', (d) => (out += d))
+    return until(() => out.match(/:(\d+) \(data/)?.[1], 'the server')
+  }
+  const port = await launch()
   const url = `http://127.0.0.1:${port}`
   const api = async (store, body) => {
     const current = await (await fetch(`${url}/api/${store}`)).json()
@@ -46,9 +66,12 @@ export async function startApp() {
     // a data file as saved, e.g. read('habits', 'read.json')
     read: (...file) => JSON.parse(fs.readFileSync(path.join(data, ...file), 'utf8')),
     text: (...file) => fs.readFileSync(path.join(data, ...file), 'utf8'),
-    stop() {
-      server.kill()
-      fs.rmSync(data, { recursive: true, force: true })
+    // the server goes away, and comes back at the same address
+    down: () => ended(server, () => server.kill()),
+    up: () => launch(port),
+    async stop() {
+      await ended(server, () => server.kill('SIGKILL'))
+      discard(data)
     },
   }
 }
@@ -62,18 +85,39 @@ export async function startBrowser() {
   const profile = temp('chrome')
   // (the sandbox can't start on CI runners or as root; the only pages loaded are the app's own)
   const sandbox = process.env.CI || process.getuid?.() === 0 ? ['--no-sandbox'] : []
-  const chrome = spawn(bin, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--autoplay-policy=no-user-gesture-required', ...sandbox, 'about:blank'], { stdio: 'ignore' })
+  // its own process group, so that its helper processes can be ended with it
+  const chrome = spawn(bin, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--autoplay-policy=no-user-gesture-required', ...sandbox, 'about:blank'], { stdio: 'ignore', detached: true })
+  const kill = () => {
+    try {
+      process.kill(-chrome.pid, 'SIGKILL')
+    } catch {
+      /* already gone */
+    }
+  }
+  process.once('exit', kill)
+  const stop = async () => {
+    await ended(chrome, kill)
+    kill() // (any helpers left behind)
+    discard(profile)
+  }
   const portFile = path.join(profile, 'DevToolsActivePort')
-  const port = await until(() => fs.existsSync(portFile) && fs.readFileSync(portFile, 'utf8').split('\n')[0], 'the browser', 20000)
+  let port
+  try {
+    port = await until(() => fs.existsSync(portFile) && fs.readFileSync(portFile, 'utf8').split('\n')[0], 'the browser', 20000)
+  } catch (e) {
+    await stop()
+    throw e
+  }
   return {
     // setup: a script run in the page before its own
     newPage: async (size, setup) => openPage(await (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: 'PUT' })).json(), port, size, setup),
-    async stop() {
-      const gone = new Promise((r) => chrome.once('exit', r))
-      chrome.kill()
-      await gone
-      fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 })
+    // forgets everything a site has kept in this browser (localStorage among it)
+    async clearSite(origin) {
+      const page = await openPage(await (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: 'PUT' })).json(), port)
+      await page.send('Storage.clearDataForOrigin', { origin, storageTypes: 'all' })
+      await page.close()
     },
+    stop,
   }
 }
 
@@ -95,9 +139,14 @@ async function openPage(target, port, size = { width: 1440, height: 1000 }, setu
     pending.get(d.id)?.(d)
     pending.delete(d.id)
   }
+  // (a browser that never answers must fail the test, not stall it)
   const send = (method, params = {}) =>
-    new Promise((resolve) => {
-      pending.set(++id, resolve)
+    new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`the browser did not answer ${method}`)), 20000)
+      pending.set(++id, (answer) => {
+        clearTimeout(timer)
+        resolve(answer)
+      })
       ws.send(JSON.stringify({ id, method, params }))
     })
   await send('Runtime.enable')
@@ -116,6 +165,7 @@ async function openPage(target, port, size = { width: 1440, height: 1000 }, setu
   }
   const see = (expression, what = expression, timeout) => until(() => run(expression), what, timeout)
   return {
+    send,
     errors,
     requests,
     run,
@@ -140,9 +190,11 @@ async function openPage(target, port, size = { width: 1440, height: 1000 }, setu
         `(() => { const el = ${find}; if (!el) return false; Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set.call(el, ${JSON.stringify(String(value))}); el.dispatchEvent(new Event(el.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true })); return true })()`,
         `to fill ${find}`,
       ),
+    // closes the tab and waits until it has really gone (until then it can still save, or try to)
     close: async () => {
       await fetch(`http://127.0.0.1:${port}/json/close/${target.id}`)
       ws.close()
+      await until(async () => !(await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).some((t) => t.id === target.id), 'the tab to close')
     },
   }
 }

@@ -11,7 +11,6 @@ import { cyclesFromDisk, cyclesToDisk, logFromDisk, logToDisk, planFromDisk, pla
 // That is the shape the app sends and receives; the files use the names on screen instead (Done for, Problems, Target grade, Time
 // on, Rest, lb, cycleDay…: see diskformat.js).
 const DIR = path.join(DATA, 'workouts')
-const HABITS = path.join(DATA, 'habits')
 const FILE = { plans: 'plans.json', cycles: 'cycles.json', log: 'log.json' }
 
 const COLORS = ['red', 'orange', 'yellow', 'blue', 'violet', 'white', 'pink', 'cyan', 'brown', 'magenta', 'sky', 'navy', 'wine', 'peach', 'green', 'lime', 'teal', 'mint', 'olive', 'forest', 'lavender', 'plum', 'slate', 'maroon', 'sand', 'rust', 'steel', 'salmon'] // must match COLORS in src/lib/habits.js
@@ -87,48 +86,7 @@ function readJson(name, fallback) {
   }
 }
 
-// one-time: strength "habits" from the earlier version -> the workout log. The habit files are moved to habits/.deleted, never erased,
-// and only after the new files are safely written.
-export function migrateStrengthHabits() {
-  if (fs.existsSync(DIR) || !fs.existsSync(HABITS)) return
-  const found = []
-  for (const name of fs.readdirSync(HABITS)) {
-    if (!name.endsWith('.json')) continue
-    try {
-      const h = JSON.parse(fs.readFileSync(path.join(HABITS, name), 'utf8'))
-      if (h?.type === 'strength') found.push([name, h])
-    } catch {
-      /* unreadable files are the habit store's business */
-    }
-  }
-  if (!found.length) return
-  const log = {}
-  for (const [, h] of found) {
-    const dates = new Set([...Object.keys(h.workouts ?? {}), ...Object.keys(h.notes ?? {})])
-    for (const date of dates) {
-      if (!DATE.test(date)) continue
-      const day = (log[date] ??= { name: h.name || 'Workout', plan: null, cycle: null, entries: [] })
-      day.entries.push(...(h.workouts?.[date] ?? [])) // sets without a `done` flag count as done
-      if (h.notes?.[date]) day.note = day.note ? `${day.note}\n${h.notes[date]}` : h.notes[date]
-    }
-  }
-  const data = { plans: [], cycles: [], active: null, log }
-  if (!isValid(data)) {
-    console.warn('[workouts] strength habits were not migrated: unexpected contents (the files are untouched)')
-    return
-  }
-  save(data)
-  const aside = path.join(HABITS, '.deleted')
-  fs.mkdirSync(aside, { recursive: true })
-  for (const [name] of found) {
-    const to = path.join(aside, fs.existsSync(path.join(aside, name)) ? `${name}.${Date.now()}` : name)
-    fs.renameSync(path.join(HABITS, name), to)
-  }
-  console.log(`[workouts] moved ${found.length} strength habit(s) into ${DIR}`)
-}
-
 function load() {
-  migrateStrengthHabits()
   const { active, cycles } = cyclesFromDisk(readJson(FILE.cycles, null))
   return { plans: readJson(FILE.plans, []).map(planFromDisk), cycles, active, log: logFromDisk(readJson(FILE.log, {})) }
 }

@@ -2,7 +2,7 @@ import { useCallback } from 'react'
 import { firstFree, newHabit, recolor } from '../lib/habits.js'
 import { useAutosave } from './useAutosave.js'
 
-// a first visit starts with one blank habit (saved only once you change it); habits with a retired colour get a current one
+// a first visit starts with one blank habit (saved only once you change it); habits without a valid colour get one
 const fix = (habits) => {
   const colored = recolor(habits)
   const changed = colored.some((h, i) => h !== habits[i])
