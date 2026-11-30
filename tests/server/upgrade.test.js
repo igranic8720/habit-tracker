@@ -1,63 +1,85 @@
-// converting data saved by an earlier version: server/upgrade.js
+// opening the database, and changing its shape when a new version needs to: server/upgrade.js and server/db.js
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
 import path from 'node:path'
-import { test } from 'node:test'
-import { ls, tempDataDir } from '../helpers.js'
+import { beforeEach, test } from 'node:test'
+import { dbFile, ls, query, tempDataDir } from '../helpers.js'
+import { close, db, run } from '../../server/db.js'
+import { STEPS } from '../../server/upgrade.js'
 
-tempDataDir()
-const { upgrade } = await import('../../server/upgrade.js')
-
-const folder = () => {
-  const dir = tempDataDir()
-  fs.mkdirSync(path.join(dir, 'habits'))
-  fs.mkdirSync(path.join(dir, 'calendar'))
-  fs.writeFileSync(path.join(dir, 'habits', 'a.json'), 'one')
-  fs.writeFileSync(path.join(dir, 'calendar', 'auth.json'), 'secret')
-  return dir
-}
-const text = (...p) => fs.readFileSync(path.join(...p), 'utf8')
-const append = (word) => (dir) => {
-  const file = path.join(dir, 'habits', 'a.json')
-  if (fs.existsSync(file)) fs.writeFileSync(file, `${text(file)} ${word}`)
-}
-
-test('with no steps, nothing in the data folder is touched', () => {
-  const dir = folder()
-  upgrade(dir, [])
-  assert.deepEqual(ls(dir), ['calendar', 'habits'])
+let DATA
+beforeEach(() => {
+  close()
+  STEPS.length = 1
+  DATA = tempDataDir()
 })
 
-test('the steps still needed run in order, once, and the files as they were are kept', () => {
-  const dir = folder()
-  upgrade(dir, [append('two')])
-  upgrade(dir, [append('two')])
-  assert.equal(text(dir, 'habits', 'a.json'), 'one two')
-  upgrade(dir, [append('two'), append('three')])
-  assert.equal(text(dir, 'habits', 'a.json'), 'one two three')
-  assert.deepEqual(JSON.parse(text(dir, 'format.json')), { format: 3 })
-  const kept = ls(path.join(dir, 'backups'))
-  assert.deepEqual(kept.map((k) => text(dir, 'backups', k, 'habits', 'a.json')), ['one', 'one two'])
-  assert.deepEqual(ls(dir), ['backups', 'calendar', 'format.json', 'habits'])
-  assert.deepEqual(ls(path.join(dir, 'backups', kept[0])), ['habits']) // (the calendar sign-in is not copied)
-  assert.equal(text(dir, 'calendar', 'auth.json'), 'secret')
+const version = () => query(dbFile(DATA), 'PRAGMA user_version')[0].user_version
+const words = (file = dbFile(DATA)) => query(file, 'SELECT word FROM words').map((r) => r.word)
+const first = (db) => db.exec("CREATE TABLE words (word TEXT) STRICT; INSERT INTO words VALUES ('one')")
+const append = (word) => (db) => db.prepare('INSERT INTO words VALUES (?)').run(word)
+// opens the database as an app with these steps would
+const start = (...steps) => {
+  close()
+  STEPS.splice(1, Infinity, ...steps)
+  db()
+}
+const quietly = (fn) => {
+  const log = console.log
+  console.log = () => {}
+  try {
+    fn()
+  } finally {
+    console.log = log
+  }
+}
+
+test('a new database is made in a new folder, at the current version, with nothing to keep', () => {
+  DATA = path.join(DATA, 'not', 'there', 'yet')
+  process.env.HABIT_DATA_DIR = DATA
+  db()
+  assert.equal(version(), 1)
+  assert.deepEqual(ls(DATA), ['habit-tracker.db'])
 })
 
-test('a step that fails leaves the data as it was, and can be run again', () => {
-  const dir = folder()
+test('opening it again keeps what is in it', () => {
+  run("INSERT INTO habits (id, position, name, archived) VALUES ('a', 0, 'A', 0)")
+  start()
+  assert.equal(query(dbFile(DATA), 'SELECT name FROM habits')[0].name, 'A')
+  assert.deepEqual(ls(DATA), ['habit-tracker.db'])
+})
+
+test('the steps still needed run in order, once, and the database as it was is kept, without the calendar sign-in', () => {
+  run("INSERT INTO calendar_auth (one, refreshToken) VALUES (1, 'SECRET')")
+  quietly(() => {
+    start(first)
+    start(first)
+    start(first, append('two'))
+  })
+  assert.deepEqual(words(), ['one', 'two'])
+  assert.equal(version(), 3)
+  const backups = path.join(DATA, 'backups')
+  const kept = ls(backups)
+  assert.deepEqual(kept.map((k) => k.replace(/\d+\.db$/, '')), ['version-1-', 'version-2-'])
+  assert.deepEqual(words(path.join(backups, kept[1])), ['one']) // as it was before step three
+  for (const k of kept) assert.deepEqual(query(path.join(backups, k), 'SELECT * FROM calendar_auth'), [], k)
+  assert.equal(query(dbFile(DATA), 'SELECT refreshToken FROM calendar_auth')[0].refreshToken, 'SECRET')
+})
+
+test('if a step fails nothing changes, and it can be run again', () => {
+  db()
   const broken = () => {
     throw new Error('broken step')
   }
-  assert.throws(() => upgrade(dir, [append('two'), broken]), /broken step/)
-  assert.equal(text(dir, 'habits', 'a.json'), 'one')
-  assert.equal(fs.existsSync(path.join(dir, 'format.json')), false)
-  upgrade(dir, [append('two'), append('three')])
-  assert.equal(text(dir, 'habits', 'a.json'), 'one two three')
+  assert.throws(() => start(first, broken), /broken step/)
+  assert.equal(version(), 1)
+  assert.deepEqual(query(dbFile(DATA), "SELECT name FROM sqlite_master WHERE name = 'words'"), [])
+  quietly(() => start(first, append('two')))
+  assert.deepEqual(words(), ['one', 'two'])
 })
 
-test('a new, empty data folder is simply marked, and data from a newer version is refused', () => {
-  const dir = tempDataDir()
-  upgrade(dir, [append('two')])
-  assert.deepEqual(ls(dir), ['format.json'])
-  assert.throws(() => upgrade(dir, []), /newer version/)
+test('a database from a newer version is refused, and left alone', () => {
+  quietly(() => start(first))
+  assert.throws(() => start(), /newer version/)
+  assert.equal(version(), 2)
+  assert.deepEqual(words(), ['one'])
 })

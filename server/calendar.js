@@ -1,73 +1,91 @@
-import fs from 'node:fs'
-import path from 'node:path'
+import { get, run, transaction } from './db.js'
 import { announce } from './events.js'
-import { DATA, writeAtomic } from './storage.js'
 import { fetchEvents, pollDeviceCode, refreshTokens, safeUrl, startDeviceCode, tokensOf } from './graph.js'
 
 // Your Microsoft calendar for the Time page's day view (read-only).
-//   data/calendar/auth.json    the sign-in (refresh token): treat it like a password; never commit or share it
-//   data/calendar/events.json  the event cache: { syncedAt, events: [{ id, title, start, end, allDay, ...details }] } (ms since 1970;
-//                              details: see toEvent in graph.js)
+//   calendar_auth table    the sign-in (refresh token): treat it like a password. It is left out of backups
+//   calendar_events table  the event cache: { syncedAt, events: [{ id, title, start, end, allDay, ...details }] } (ms since 1970;
+//                          details: see toEvent in graph.js)
 // MS_CLIENT_ID (environment) is the Azure app registration's Application (client) ID; without it the calendar stays off.
 // Routes (all under /api/calendar):
 //   GET  ?from=&to=   events in that range (refreshes the cache first when it is more than 5 minutes old)
 //   POST /connect     start signing in -> { userCode, verificationUri };   GET /connect  how that is going
 //   POST /sync        refresh now;   POST /disconnect  forget the sign-in and the cache
-const DIR = path.join(DATA, 'calendar')
-const EVENTS = path.join(DIR, 'events.json')
-const AUTH = path.join(DIR, 'auth.json')
 const MAX_RANGE = 120 * 24 * 3600 * 1000 // the whole synced window (30 days back, 60 ahead) fits in one request
 const STALE = 5 * 60 * 1000
 const clientId = () => process.env.MS_CLIENT_ID?.trim() || null
 
-const readJson = (file) => {
+// the sign-in: { accessToken, refreshToken, expiresAt }, or null
+export function readAuth() {
+  const row = get('SELECT accessToken, refreshToken, expiresAt FROM calendar_auth')
+  return row ? { accessToken: row.accessToken, refreshToken: row.refreshToken, expiresAt: row.expiresAt } : null
+}
+export const writeAuth = (t) =>
+  run('INSERT OR REPLACE INTO calendar_auth (one, accessToken, refreshToken, expiresAt) VALUES (1, ?, ?, ?)', t.accessToken ?? null, t.refreshToken ?? null, Number.isFinite(t.expiresAt) ? Math.round(t.expiresAt) : null)
+
+// the cached events: { syncedAt, events }, or null
+function readCache() {
+  const row = get('SELECT syncedAt, events FROM calendar_events')
+  if (!row) return null
   try {
-    return JSON.parse(fs.readFileSync(file, 'utf8'))
+    return { syncedAt: row.syncedAt, events: JSON.parse(row.events) }
   } catch {
     return null
   }
 }
-const writeAuth = (tokens) => {
-  fs.mkdirSync(DIR, { recursive: true })
-  const tmp = `${AUTH}.tmp-${process.pid}`
-  fs.writeFileSync(tmp, JSON.stringify(tokens), { mode: 0o600 }) // readable by this user only
-  fs.renameSync(tmp, AUTH)
-}
+export const writeCache = ({ syncedAt, events }) =>
+  run('INSERT OR REPLACE INTO calendar_events (one, syncedAt, events) VALUES (1, ?, ?)', Number.isFinite(syncedAt) ? Math.round(syncedAt) : null, JSON.stringify(events ?? null))
 
 let pending = null // the sign-in in progress: { state: 'pending' | 'done' | 'error', userCode, verificationUri, error }
 let lastError = null // 'signin-expired' | 'sync-failed' | null
 let inFlight = null
+let signIn = 0 // counts sign-ins and disconnects: a sync begun before the latest one must leave no trace
+
+// the sign-in is being replaced or forgotten: whatever is under way belongs to the old one
+function startOver() {
+  signIn++
+  inFlight = null
+  lastError = null
+}
 
 // pull your events into the cache; one run at a time
 export function sync() {
   if (inFlight) return inFlight
-  inFlight = (async () => {
-    try {
-      const id = clientId()
-      let tokens = readJson(AUTH)
-      if (!id || !tokens) return
-      if (tokens.expiresAt - Date.now() < 60000) {
-        const r = await refreshTokens(id, tokens.refreshToken)
-        if (!r.ok) {
-          lastError = r.body.error === 'invalid_grant' ? 'signin-expired' : 'sync-failed'
-          return
-        }
-        tokens = tokensOf(r.body, tokens)
-        writeAuth(tokens)
-      }
-      const now = Date.now()
-      const events = await fetchEvents(tokens.accessToken, now - 30 * 86400000, now + 60 * 86400000)
-      fs.mkdirSync(DIR, { recursive: true })
-      writeAtomic(EVENTS, JSON.stringify({ syncedAt: now, events }))
-      lastError = null
-      announce('calendar')
-    } catch {
-      lastError = 'sync-failed'
-    } finally {
-      inFlight = null
+  const begun = signIn
+  const current = () => begun === signIn
+  const run = pull(current)
+    .catch(() => {
+      if (current()) lastError = 'sync-failed'
+    })
+    // (cleared from out here: a run that ends without waiting for anything would otherwise be kept as running for good)
+    .finally(() => {
+      if (inFlight === run) inFlight = null
+    })
+  inFlight = run
+  return run
+}
+
+// current(): false once the sign-in this run began with is gone; checked after every wait, before anything is kept
+async function pull(current) {
+  const id = clientId()
+  let tokens = readAuth()
+  if (!id || !tokens) return
+  if (tokens.expiresAt - Date.now() < 60000) {
+    const r = await refreshTokens(id, tokens.refreshToken)
+    if (!current()) return
+    if (!r.ok) {
+      lastError = r.body.error === 'invalid_grant' ? 'signin-expired' : 'sync-failed'
+      return
     }
-  })()
-  return inFlight
+    tokens = tokensOf(r.body, tokens)
+    writeAuth(tokens)
+  }
+  const now = Date.now()
+  const events = await fetchEvents(tokens.accessToken, now - 30 * 86400000, now + 60 * 86400000)
+  if (!current()) return
+  writeCache({ syncedAt: now, events })
+  lastError = null
+  announce('calendar')
 }
 
 // sign in: show the code, then check every few seconds until you have approved it at microsoft.com/link
@@ -82,10 +100,11 @@ async function connect() {
     if (pending !== mine) return // replaced or disconnected
     try {
       const r = await pollDeviceCode(id, code.device_code)
+      if (pending !== mine) return // (while that was being asked)
       if (r.ok) {
+        startOver()
         writeAuth(tokensOf(r.body))
         mine.state = 'done'
-        lastError = null
         sync()
         return
       }
@@ -114,6 +133,15 @@ const send = (res, status, body) => {
 const view = (p) => ({ state: p.state, userCode: p.userCode, verificationUri: p.verificationUri, error: p.error })
 
 export async function calendarApi(req, res) {
+  try {
+    await answer(req, res)
+  } catch (err) {
+    console.error(`[calendar] ${err.message}`)
+    if (!res.headersSent) send(res, 500, { ok: false })
+  }
+}
+
+async function answer(req, res) {
   res.setHeader('Content-Type', 'application/json')
   res.setHeader('Cache-Control', 'no-store')
   const url = new URL(req.url, 'http://localhost')
@@ -136,8 +164,11 @@ export async function calendarApi(req, res) {
       return send(res, 200, { ok: !lastError, error: lastError })
     }
     pending = null
-    lastError = null
-    for (const f of [AUTH, EVENTS]) fs.rmSync(f, { force: true })
+    startOver()
+    transaction(() => {
+      run('DELETE FROM calendar_auth')
+      run('DELETE FROM calendar_events')
+    })
     announce('calendar')
     return send(res, 200, { ok: true })
   }
@@ -148,11 +179,11 @@ export async function calendarApi(req, res) {
   const to = Number(url.searchParams.get('to'))
   if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from || to - from > MAX_RANGE) return send(res, 400, { ok: false })
 
-  let cache = readJson(EVENTS)
-  const signedIn = fs.existsSync(AUTH)
+  let cache = readCache()
+  const signedIn = !!readAuth()
   if (signedIn && clientId() && (!cache || Date.now() - (cache.syncedAt ?? 0) > STALE)) {
     await Promise.race([sync(), new Promise((r) => setTimeout(r, 8000).unref())]) // wait briefly; a slow sync carries on in the background
-    cache = readJson(EVENTS)
+    cache = readCache()
   }
   const base = { configured: !!clientId(), error: lastError }
   if (!cache || !Array.isArray(cache.events)) return send(res, 200, { ...base, connected: signedIn, syncedAt: null, events: [] })

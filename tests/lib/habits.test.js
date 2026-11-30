@@ -38,7 +38,7 @@ test('habit display helpers', () => {
   assert.equal(habitColor({ color: 'wine' }), 'wine')
 })
 
-test('new habits get safe, unique ids (they become file names on the server)', () => {
+test('new habits get safe, unique ids (the server refuses anything else)', () => {
   const ids = new Set(Array.from({ length: 200 }, newId))
   assert.equal(ids.size, 200)
   assert.ok([...ids].every((id) => /^[A-Za-z0-9_-]{1,64}$/.test(id)))

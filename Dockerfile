@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 
 # --- build the front end ---
-FROM node:22-alpine AS build
+FROM node:24-alpine AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
@@ -9,7 +9,7 @@ COPY . .
 RUN npm run build
 
 # --- runtime: just the built app + the dependency-free server ---
-FROM node:22-alpine
+FROM node:24-alpine
 ENV NODE_ENV=production \
     PORT=3000 \
     HABIT_DATA_DIR=/data
@@ -18,7 +18,7 @@ COPY --from=build /app/dist ./dist
 COPY package.json ./
 COPY server ./server
 
-# your habit files live here; mount a volume over it so they survive container updates
+# your database lives here; mount a volume over it so it survives container updates
 RUN mkdir /data && chown node:node /data
 USER node
 VOLUME /data

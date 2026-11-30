@@ -1,12 +1,10 @@
-// the workout store: plans, cycles and the log; daily backups; validation; versions
+// the workout store: plans, cycles and the log; its tables; validation; versions
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
-import path from 'node:path'
 import { after, test } from 'node:test'
-import { ls, serve, tempDataDir } from '../helpers.js'
+import { dbFile, dump, query, serve, tempDataDir } from '../helpers.js'
 
 const DATA = tempDataDir()
-const DIR = path.join(DATA, 'workouts')
+const FILE = dbFile(DATA)
 const { workoutApi } = await import('../../server/workouts.js')
 const api = await serve(workoutApi)
 after(() => api.close())
@@ -18,21 +16,62 @@ const good = () => ({
   log: { '2026-11-25': { name: 'Push', plan: 'p1', cycle: 'c1', step: 0, entries: [{ exercise: 'Bench press', sets: [{ weight: 135, reps: 8, done: true }] }], note: 'ok' } },
 })
 
-test('round trip, and a copy of each file kept once a day before it changes', async () => {
-  const first = good()
-  first.log['2026-11-25'].note = 'first'
-  assert.equal((await api.post('/api/workouts', { ...first, version: (await api.get('/api/workouts')).version })).status, 200)
+const save = async (data) => {
   const { version } = await api.get('/api/workouts')
-  assert.equal((await api.post('/api/workouts', { ...good(), version })).status, 200)
+  return api.post('/api/workouts', { ...data, version })
+}
+
+test('round trip', async () => {
+  assert.equal((await save(good())).status, 200)
   const back = await api.get('/api/workouts')
   assert.deepEqual({ plans: back.plans, cycles: back.cycles, active: back.active, log: back.log }, good())
-  const today = new Date().toISOString().slice(0, 10)
-  const keptNote = () => JSON.parse(fs.readFileSync(path.join(DIR, 'backups', `log.${today}.json`), 'utf8'))['2026-11-25'].note
-  assert.equal(keptNote(), 'first') // the version from before the change
-  const again = good()
-  again.log['2026-11-25'].note = 'changed'
-  assert.equal((await api.post('/api/workouts', { ...again, version: back.version })).status, 200)
-  assert.equal(keptNote(), 'first') // today's copy isn't replaced
+})
+
+test('the tables use the names on screen', async () => {
+  const g = good()
+  g.plans[0].exercises.push({ exercise: 'Plank', sets: 2, secs: 45, rest: 60 }, { exercise: 'Kilter 40°', sets: 6, grade: 'V5', rest: 180 })
+  const day = g.log['2026-11-25']
+  day.entries.push(
+    { exercise: 'Plank', rest: 60, sets: [{ weight: 25, reps: 0, secs: 45, done: false }] },
+    { exercise: 'Kilter 40°', rest: 180, sets: [{ grade: 'V5', sent: true, done: true }, { grade: 'V6', sent: false }] },
+  )
+  Object.assign(day, { sessions: [{ id: 's', start: 1, end: 2 }], rest: { start: 10, end: 100 }, on: { start: 5, end: 50, i: 1, j: 0 } })
+  assert.equal((await save(g)).status, 200)
+  assert.deepEqual(query(FILE, 'SELECT * FROM plans'), [{ id: 'p1', position: 0, name: 'Push', colour: 'orange' }])
+  assert.deepEqual(query(FILE, 'SELECT exercise, doneFor, sets, reps, timeOnSecs, problems, targetGrade, startLb, restSecs FROM plan_exercises ORDER BY position'), [
+    { exercise: 'Bench press', doneFor: 'reps', sets: 3, reps: 8, timeOnSecs: null, problems: null, targetGrade: null, startLb: 135, restSecs: 90 },
+    { exercise: 'Plank', doneFor: 'time', sets: 2, reps: null, timeOnSecs: 45, problems: null, targetGrade: null, startLb: null, restSecs: 60 },
+    { exercise: 'Kilter 40°', doneFor: 'climb', sets: null, reps: null, timeOnSecs: null, problems: 6, targetGrade: 'V5', startLb: null, restSecs: 180 },
+  ])
+  assert.deepEqual(query(FILE, 'SELECT * FROM cycle_days'), [{ cycleId: 'c1', position: 0, planId: 'p1' }])
+  assert.deepEqual(query(FILE, 'SELECT * FROM active_cycle'), [{ one: 1, cycleId: 'c1' }])
+  assert.deepEqual(query(FILE, 'SELECT * FROM log_days'), [
+    { date: '2026-11-25', name: 'Push', planId: 'p1', cycleId: 'c1', cycleDay: 1, note: 'ok', hasSessions: 1, restStarted: 10, restEnds: 100, timeOnStarted: 5, timeOnEnds: 50, timeOnExercise: 1, timeOnSet: 0 }, // cycleDay 1 is the first (the app counts from 0)
+  ])
+  assert.deepEqual(query(FILE, 'SELECT lb, reps, timeOnSecs, grade, sent, done FROM log_sets ORDER BY exercise, position'), [
+    { lb: 135, reps: 8, timeOnSecs: null, grade: null, sent: null, done: 1 },
+    { lb: 25, reps: null, timeOnSecs: 45, grade: null, sent: null, done: 0 },
+    { lb: null, reps: null, timeOnSecs: null, grade: 'V5', sent: 1, done: 1 },
+    { lb: null, reps: null, timeOnSecs: null, grade: 'V6', sent: 0, done: null },
+  ])
+  assert.deepEqual(query(FILE, 'SELECT id, started, finished FROM log_sessions'), [{ id: 's', started: 1, finished: 2 }])
+  assert.deepEqual((await api.get('/api/workouts')).log, g.log)
+})
+
+test('only the days that changed are rewritten, and removing something removes all of it', async () => {
+  const g = good()
+  g.log['2026-11-24'] = structuredClone(g.log['2026-11-25'])
+  await save(g)
+  const rows = () => Object.fromEntries(query(FILE, 'SELECT date, rowid AS r FROM log_days').map((d) => [d.date, d.r]))
+  const before = rows()
+  g.log['2026-11-25'].note = 'changed'
+  await save(g)
+  assert.equal(rows()['2026-11-24'], before['2026-11-24'])
+  assert.equal((await api.get('/api/workouts')).log['2026-11-25'].note, 'changed')
+  assert.equal((await save({ plans: [], cycles: [], active: null, log: {} })).status, 200)
+  for (const table of ['plans', 'plan_exercises', 'cycles', 'cycle_days', 'active_cycle', 'log_days', 'log_exercises', 'log_sets', 'log_sessions']) {
+    assert.deepEqual(query(FILE, `SELECT * FROM ${table}`), [], table)
+  }
 })
 
 test('a save from an out-of-date copy is refused (409)', async () => {
@@ -46,8 +85,7 @@ test('a save from an out-of-date copy is refused (409)', async () => {
 
 test('bad data is refused (400) and writes nothing', async () => {
   const { version } = await api.get('/api/workouts')
-  const snapshot = () => ls(DIR).map((n) => n + (fs.statSync(path.join(DIR, n)).isFile() ? fs.statSync(path.join(DIR, n)).size : '')).join()
-  const before = snapshot()
+  const before = dump(FILE)
   const set = (d) => d.log['2026-11-25'].entries[0].sets[0]
   const bad = {
     'negative weight': (d) => (set(d).weight = -1),
@@ -71,7 +109,7 @@ test('bad data is refused (400) and writes nothing', async () => {
     mutate(d)
     assert.equal((await api.post('/api/workouts', { ...d, version })).status, 400, name)
   }
-  assert.equal(snapshot(), before)
+  assert.equal(dump(FILE), before)
 })
 
 test('tracked time is kept with its workout day, and bad time is refused', async () => {

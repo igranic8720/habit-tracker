@@ -1,15 +1,11 @@
-import fs from 'node:fs'
-import path from 'node:path'
-import { DATA, dataApi, versionOf, writeAtomic } from './storage.js'
+import { get, run } from './db.js'
+import { dataApi } from './storage.js'
 
-// The Pomodoro timer on At a glance, synced across devices: data/pomodoro/state.json
+// The Pomodoro timer on At a glance, synced across devices: the one row of the pomodoro table
 //   { focusMins, breakMins, runningSince (ms since 1970, or null while paused / stopped), elapsedMs (time done before the current run) }
 // The phase and the time left are worked out from these (src/lib/pomodoro.js), so nothing is saved when focus turns into a break.
-const DIR = path.join(DATA, 'pomodoro')
-const FILE = path.join(DIR, 'state.json')
 const DEFAULT = { focusMins: 25, breakMins: 5, runningSince: null, elapsedMs: 0 }
 const int = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi
-
 export const isValid = (d) =>
   d !== null && typeof d === 'object' &&
   int(d.focusMins, 1, 180) && int(d.breakMins, 1, 60) &&
@@ -19,18 +15,13 @@ export const isValid = (d) =>
 const tidy = (d) => ({ focusMins: d.focusMins, breakMins: d.breakMins, runningSince: d.runningSince, elapsedMs: d.elapsedMs })
 
 function load() {
-  try {
-    const d = { ...DEFAULT, ...JSON.parse(fs.readFileSync(FILE, 'utf8')) }
-    return isValid(d) ? tidy(d) : DEFAULT
-  } catch {
-    return DEFAULT
-  }
+  const row = get('SELECT * FROM pomodoro')
+  return row && isValid(row) ? tidy(row) : DEFAULT
 }
 
-function save(d) {
-  fs.mkdirSync(DIR, { recursive: true })
-  writeAtomic(FILE, JSON.stringify(tidy(d), null, 2) + '\n')
-}
+const write = (d) => run('INSERT OR REPLACE INTO pomodoro (one, focusMins, breakMins, runningSince, elapsedMs) VALUES (1, ?, ?, ?, ?)', d.focusMins, d.breakMins, d.runningSince, d.elapsedMs)
+
+export const pomodoroStore = { name: 'pomodoro', load, isValid, tidy, write }
 
 // GET /api/pomodoro -> { focusMins, breakMins, runningSince, elapsedMs, version }   POST the same -> saves it (see dataApi)
-export const pomodoroApi = dataApi({ name: 'pomodoro', load, isValid, save, version: () => versionOf([FILE]) })
+export const pomodoroApi = dataApi(pomodoroStore)

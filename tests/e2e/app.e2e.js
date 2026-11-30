@@ -62,6 +62,12 @@ async function open(hash, size, setup) {
   return page
 }
 const noErrors = (page) => assert.deepEqual(page.errors, [])
+// what the database holds
+const ticked = (id, day) => app.row('SELECT doneAt FROM checklist_done WHERE habitId = ? AND date = ?', id, day)?.doneAt
+const habitName = (id) => app.row('SELECT name FROM checklist WHERE id = ?', id)?.name
+const runningTimer = () => app.row('SELECT * FROM running_timer')
+const logDay = (day) => app.row('SELECT * FROM log_days WHERE date = ?', day)
+const logSets = (day) => app.rows('SELECT * FROM log_sets WHERE date = ? ORDER BY exercise, position', day)
 const row = (name) => `[...document.querySelectorAll('.glance-list > li')].find((li) => li.querySelector('strong')?.innerText === '${name}')`
 const exercise = (name) => `[...document.querySelectorAll('.wl-ex')].find((x) => x.querySelector('.wl-name').innerText === '${name}')`
 const button = (text, within = 'document') => `[...${within}.querySelectorAll('button')].find((b) => b.innerText.trim().includes('${text}'))`
@@ -77,24 +83,38 @@ test('every page draws without errors, with nothing fetched from outside the app
   }
 })
 
+test('a page that fails to draw says so and can be reloaded, instead of going blank', async () => {
+  // the first load only: the workouts arrive in a shape the app can't draw (no log at all)
+  const setup = `if (!sessionStorage.getItem('broke')) { sessionStorage.setItem('broke', '1'); const real = window.fetch.bind(window); window.fetch = async (url, options) => url === '/api/workouts' ? new Response(JSON.stringify({ plans: [], cycles: [], active: null, log: null, version: 'x' })) : real(url, options) }`
+  const page = await browser.newPage(undefined, setup)
+  pages.push(page)
+  await page.send('Page.navigate', { url: `${app.url}/#/` }) // (page.open waits for a page that has drawn)
+  await page.see(`document.querySelector('main[role=alert]')?.innerText.includes('Something went wrong')`, 'the error screen')
+  await page.click(button('Reload'))
+  await page.see(`!!${row('Vitamins')} && !document.querySelector('main[role=alert]')`, 'the app, after reloading')
+  assert.ok(page.errors.length > 0) // (the failure is still reported in the console)
+})
+
 test('ticking a checklist habit saves the moment, shows it on the timeline and leaves the timed habits alone', async () => {
   const page = await open('#/')
-  const habit = app.text('habits', 'read.json')
+  // the timed habits, rows and all: not even rewritten
+  const timed = () => ['habits', 'habit_sessions', 'habit_notes'].map((t) => app.rows(`SELECT rowid, * FROM ${t}`))
+  const before = timed()
   await page.click(`${row('Vitamins')}.querySelector('.glance-box')`)
-  const at = await until(() => app.read('checklist', 'vit.json').doneAt[today], 'the tick to be saved')
+  const at = await until(() => ticked('vit', today), 'the tick to be saved')
   assert.ok(Math.abs(Date.now() - at) < 60000)
   await page.see(`[...document.querySelectorAll('.tl2-tick')].some((t) => t.title.startsWith('Vitamins: ticked off'))`)
-  assert.equal(app.text('habits', 'read.json'), habit)
+  assert.deepEqual(timed(), before)
   noErrors(page)
 })
 
 test('timing a habit files the session with that habit', async () => {
   const page = await open('#/')
   await page.click(`${row('Read')}.querySelector('.timer-btn')`)
-  await until(() => app.read('time', 'sessions.json').runningTimer?.habitId === 'read', 'the running timer')
+  await until(() => runningTimer()?.habitId === 'read', 'the running timer')
   await page.click(`${row('Read')}.querySelector('.timer-btn.running')`)
-  await until(() => app.read('habits', 'read.json').trackedSessions?.length === 1, 'the session')
-  await until(() => app.read('time', 'sessions.json').runningTimer === null, 'the timer to clear') // (a save of its own)
+  await until(() => app.rows("SELECT * FROM habit_sessions WHERE habitId = 'read'").length === 1, 'the session')
+  await until(() => !runningTimer(), 'the timer to clear') // (a save of its own)
   noErrors(page)
 })
 
@@ -119,13 +139,13 @@ test('a workout: log a climb, run a time on, and each starts its own rest in the
   assert.equal(await page.run(`!!document.querySelector('.wl-add, .wl-new')`), false) // exercises come from the plan only
   await page.click(button('Start workout'))
   await page.click(`${exercise('Board')}.querySelector('.climb-btn.sent')`)
-  const day = () => app.read('workouts', 'log.json')[today]
-  await until(() => day().exercises[0].sets[0].sent === true && day().restTimer, 'the climb and its rest')
-  assert.equal(day().restTimer.ends - day().restTimer.started, 30000)
+  const rest = () => logDay(today).restEnds - logDay(today).restStarted
+  await until(() => logSets(today)[0].sent === 1 && logDay(today).restStarted, 'the climb and its rest')
+  assert.equal(rest(), 30000)
   await page.click(`${exercise('Plank')}.querySelector('.hold-btn')`)
   await page.see(`document.querySelector('.rt.on')?.innerText.includes('Plank')`, 'the time on in the bar')
-  await until(() => day().exercises[1].sets[0].done === true, 'the set to tick itself')
-  assert.equal(day().restTimer.ends - day().restTimer.started, 45000)
+  await until(() => logSets(today).find((s) => s.exercise === 1 && s.position === 0).done === 1, 'the set to tick itself')
+  assert.equal(rest(), 45000)
   await page.see(`!!document.querySelector('.rt.rest') && !document.querySelector('.rt.on')`)
   noErrors(page)
 })
@@ -138,8 +158,8 @@ test('a plan with a climb, saved from the editor by the names on screen', async 
   await page.fill(`document.querySelector('.pe-row .pe-ex')`, 'Board 40')
   await page.fill(`document.querySelector('.pe-row select[aria-label*="target grade"]')`, 'V17')
   await page.click(`document.querySelector('.pe button[type=submit]')`)
-  const saved = await until(() => app.read('workouts', 'plans.json').find((p) => p.name === 'Limit'), 'the plan')
-  assert.deepEqual(saved.exercises, [{ exercise: 'Board 40', doneFor: 'climb', problems: 3, targetGrade: 'V17', restSecs: 90 }])
+  const saved = await until(() => app.row("SELECT id FROM plans WHERE name = 'Limit'"), 'the plan')
+  assert.deepEqual(app.rows('SELECT exercise, doneFor, sets, problems, targetGrade, restSecs FROM plan_exercises WHERE planId = ?', saved.id), [{ exercise: 'Board 40', doneFor: 'climb', sets: null, problems: 3, targetGrade: 'V17', restSecs: 90 }])
   noErrors(page)
 })
 
@@ -160,7 +180,7 @@ test('many tabs open at once all load and save, and all hear about a change', as
   for (let i = 0; i < 9; i++) tabs.push(await open('#/'))
   const last = tabs.at(-1)
   await last.click(`${row('Vitamins')}.querySelector('.glance-box')`)
-  await until(() => app.read('checklist', 'vit.json').doneAt[today], 'the tick from the ninth tab to be saved')
+  await until(() => ticked('vit', today), 'the tick from the ninth tab to be saved')
   for (const tab of tabs) await tab.see(`${row('Vitamins')}.querySelector('.glance-box').getAttribute('aria-checked') === 'true'`, 'the tick in every tab')
   // closing the first tab (the one that opened the connection) leaves the others listening
   await tabs[0].close()
@@ -196,7 +216,7 @@ test('without shared workers only tabs on screen hold a connection, and a hidden
   noErrors(page)
 })
 
-const vitTick = () => app.read('checklist', 'vit.json').doneAt[today]
+const vitTick = () => ticked('vit', today)
 const tickVitamins = (page) => page.click(`${row('Vitamins')}.querySelector('.glance-box')`)
 const saveText = (page, text) => page.see(`document.querySelector('.save-state')?.innerText.includes('${text}')`, `the header to say "${text}"`, 20000)
 const waiting = `Object.keys(localStorage).filter((k) => k.startsWith('unsaved:'))`
@@ -233,7 +253,7 @@ test('an unsaved change survives closing the page, and joins what was saved mean
   await app.api('checklist', { items: [...items, { id: 'floss', name: 'Floss', color: 'pink', checks: {}, notes: {} }] })
   const again = await open('#/')
   await until(vitTick, 'the kept tick to be saved')
-  assert.equal(app.read('checklist', 'floss.json').name, 'Floss')
+  assert.equal(habitName('floss'), 'Floss')
   await again.see(`!!${row('Floss')} && ${row('Vitamins')}.querySelector('.glance-box').getAttribute('aria-checked') === 'true'`)
   await again.see(`${waiting}.length === 0`, 'nothing left waiting')
   noErrors(again)
@@ -289,7 +309,7 @@ test('if the server refuses combined changes, the page shows what is saved and c
   await page.see(`!!${row('Floss')} && ${box}.getAttribute('aria-checked') === 'false' && ${waiting}.length === 0`, 'the saved version', 20000)
   await page.run(`window.refuse = false`)
   await page.click(`${row('Floss')}.querySelector('.glance-box')`)
-  await until(() => app.read('checklist', 'floss.json').doneAt[today], 'the next change to be saved')
+  await until(() => ticked('floss', today), 'the next change to be saved')
   assert.deepEqual(page.errors, [])
 })
 
@@ -313,7 +333,7 @@ test('past midnight the app moves on to the new day, even with the server away',
   } finally {
     await app.up()
   }
-  await until(() => app.read('checklist', 'vit.json').doneAt[tomorrowKey] && vitTick(), 'both days’ ticks to be saved', 45000)
+  await until(() => ticked('vit', tomorrowKey) && vitTick(), 'both days’ ticks to be saved', 45000)
 })
 
 test('a workout still being timed at midnight can be finished, and stays on the day it began', async () => {
@@ -325,7 +345,7 @@ test('a workout still being timed at midnight can be finished, and stays on the 
   const clock = (seconds) => page.run(`window.shift = ${midnight} + ${seconds * 1000} - (Date.now() - window.shift); window.dispatchEvent(new Event('focus'))`)
   await clock(-60)
   await page.click(button('Start workout'))
-  await until(() => app.read('time', 'sessions.json').runningTimer, 'the workout timer')
+  await until(runningTimer, 'the workout timer')
   await clock(120)
   await page.see(`document.querySelector('.diary-today').innerText.toLowerCase().includes('started before midnight')`)
   assert.equal(await page.run(`!!(${button('Change plan')} || ${button('Clear')})`), false)
@@ -338,10 +358,10 @@ test('a workout still being timed at midnight can be finished, and stays on the 
   for (const n of [0, 1]) await page.click(`${exercise('Board')}.querySelectorAll('.climb-btn.sent')[${n}]`)
   for (const n of [0, 1]) await page.click(`${exercise('Plank')}.querySelectorAll('.wl-ok')[${n}]`)
   // the last set stops the timer: the workout is filed where it began, and the app moves to the new day
-  await until(() => app.read('workouts', 'log.json')[today].trackedSessions?.length === 1, 'the time, filed on the day it began')
-  await until(() => app.read('time', 'sessions.json').runningTimer === null, 'the timer to stop')
-  assert.ok(app.read('workouts', 'log.json')[today].exercises.every((e) => e.sets.every((s) => s.done)))
-  assert.equal(app.read('workouts', 'log.json')[tomorrowKey], undefined)
+  await until(() => app.rows('SELECT * FROM log_sessions WHERE date = ?', today).length === 1, 'the time, filed on the day it began')
+  await until(() => !runningTimer(), 'the timer to stop')
+  assert.deepEqual(logSets(today).map((s) => s.done), [1, 1, 1, 1])
+  assert.equal(logDay(tomorrowKey), undefined)
   await page.see(`!!document.querySelector('.diary-today .wc-title') && !document.querySelector('.wl-ex')`, 'the new day’s chooser')
   noErrors(page)
 })
@@ -364,8 +384,8 @@ test('only what changed is kept on the device while a save waits', async () => {
     await app.up()
   }
   const again = await open('#/workouts')
-  await until(() => app.read('workouts', 'log.json')[today].note === 'kept on the device', 'the note to be saved')
-  assert.equal(Object.keys(app.read('workouts', 'log.json')).length, 301)
+  await until(() => logDay(today).note === 'kept on the device', 'the note to be saved')
+  assert.equal(app.row('SELECT count(*) AS n FROM log_days').n, 301)
   noErrors(again)
 })
 

@@ -1,12 +1,10 @@
-// the calendar endpoint: nothing connected, events from the cache file, range checks
+// the calendar endpoint: nothing connected, events from the cache, range checks
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
-import path from 'node:path'
 import { after, test } from 'node:test'
 import { serve, tempDataDir } from '../helpers.js'
 
-const DATA = tempDataDir()
-const { calendarApi } = await import('../../server/calendar.js')
+tempDataDir()
+const { calendarApi, writeCache } = await import('../../server/calendar.js')
 const api = await serve(calendarApi)
 after(() => api.close())
 const H = 3600000
@@ -17,7 +15,6 @@ test('without a synced calendar, nothing is connected', async () => {
 })
 
 test('events overlapping the range are returned; bad entries are ignored', async () => {
-  fs.mkdirSync(path.join(DATA, 'calendar'))
   const events = [
     { id: 'in', title: 'Standup', start: T + 9 * H, end: T + 10 * H, location: 'Room 1', join: { url: 'https://teams.live.com/meet/1', app: 'Teams' }, link: 'javascript:alert(1)' },
     { id: 'edge', title: 'Ends at the start', start: T - H, end: T },
@@ -26,7 +23,7 @@ test('events overlapping the range are returned; bad entries are ignored', async
     { id: 'bad', title: 5, start: T + H, end: T + 2 * H },
     null,
   ]
-  fs.writeFileSync(path.join(DATA, 'calendar', 'events.json'), JSON.stringify({ syncedAt: T + 5, events }))
+  writeCache({ syncedAt: T + 5, events })
   const r = await api.get(`/api/calendar?from=${T}&to=${T + 24 * H}`)
   assert.equal(r.connected, true)
   assert.equal(r.syncedAt, T + 5)

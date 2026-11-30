@@ -1,38 +1,72 @@
-// the habit store: one JSON file per habit, soft delete, validation and the version check
+// the habit store: its tables, soft delete, validation and the version check
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
-import path from 'node:path'
+import http from 'node:http'
+import { DatabaseSync } from 'node:sqlite'
 import { after, test } from 'node:test'
-import { ls, serve, tempDataDir } from '../helpers.js'
+import { dbFile, dump, query, serve, tempDataDir } from '../helpers.js'
 
 const DATA = tempDataDir()
-const HABITS = path.join(DATA, 'habits')
-const { habitApi } = await import('../../server/habits.js')
+const FILE = dbFile(DATA)
+const { habitApi, habitStore } = await import('../../server/habits.js')
+const { dataApi } = await import('../../server/storage.js')
 const api = await serve(habitApi)
 after(() => api.close())
 
 const habit = (id, extra = {}) => ({ id, name: id, color: 'red', days: [], notes: {}, ...extra })
-
-test('saving writes one tidy file per habit, in order, and returns the new version', async () => {
+const save = async (habits) => {
   const { version } = await api.get('/api/habit')
-  const r = await api.post('/api/habit', { version, habits: [habit('a', { target: 30, days: ['2026-03-02', '2026-03-01'], notes: { '2026-03-01': 'hi' } }), habit('b', { archived: true })] })
+  return api.post('/api/habit', { version, habits })
+}
+
+test('saving writes the habits in order, by the names on screen, and returns the new version', async () => {
+  const { version } = await api.get('/api/habit')
+  const r = await api.post('/api/habit', { version, habits: [habit('b', { target: 30, days: ['2026-03-02', '2026-03-01'], notes: { '2026-03-02': 'later', '2026-03-01': 'hi' } }), habit('a', { archived: true })] })
   assert.equal(r.status, 200)
   assert.notEqual(r.body.version, version)
-  assert.deepEqual(ls(HABITS).filter((n) => n.endsWith('.json')), ['a.json', 'b.json'])
-  const a = JSON.parse(fs.readFileSync(path.join(HABITS, 'a.json'), 'utf8'))
-  assert.deepEqual(a, { id: 'a', name: 'a', colour: 'red', order: 0, dailyTargetMins: 30, notes: { '2026-03-01': 'hi' } }) // the names on screen; days sent are dropped
-  assert.equal(JSON.parse(fs.readFileSync(path.join(HABITS, 'b.json'), 'utf8')).archived, true)
-  assert.ok(!ls(HABITS).some((n) => n.includes('.tmp')))
+  assert.deepEqual(query(FILE, 'SELECT * FROM habits ORDER BY position'), [
+    { id: 'b', position: 0, name: 'b', colour: 'red', archived: 0, dailyTargetMins: 30 },
+    { id: 'a', position: 1, name: 'a', colour: 'red', archived: 1, dailyTargetMins: null },
+  ])
+  assert.deepEqual(query(FILE, 'SELECT * FROM habit_notes ORDER BY date').map((n) => n.note), ['hi', 'later'])
+  const back = await api.get('/api/habit')
+  assert.equal(back.version, r.body.version)
+  assert.deepEqual(back.habits, [
+    { id: 'b', name: 'b', color: 'red', order: 0, target: 30, notes: { '2026-03-01': 'hi', '2026-03-02': 'later' } }, // days sent are dropped
+    { id: 'a', name: 'a', color: 'red', archived: true, order: 1, target: null, notes: {} },
+  ])
 })
 
-test('a habit left out of a save is moved to .deleted, never erased, and never over an earlier copy', async () => {
+test('text comes back exactly as sent, whatever is in it', async () => {
+  const notes = { '2026-01-01': `it's "quoted"; DROP TABLE habits; -- \n tab\t nul\u0000 after 😀 čćž` }
+  assert.equal((await save([habit('a', { name: "'); --", notes })])).status, 200)
+  const [back] = (await api.get('/api/habit')).habits
+  assert.deepEqual([back.name, back.notes], ["'); --", notes])
+})
+
+test('only the habits that changed are rewritten', async () => {
+  await save([habit('a'), habit('b'), habit('c')])
+  const rows = () => Object.fromEntries(query(FILE, 'SELECT id, rowid AS r FROM habits').map((h) => [h.id, h.r]))
+  const before = rows()
+  await save([habit('a', { target: 10 }), habit('b'), habit('c')])
+  const now = rows()
+  assert.deepEqual([now.b, now.c], [before.b, before.c])
+  assert.notEqual(now.a, before.a)
+})
+
+test('a habit left out of a save is kept in the deleted table with all it had, never over an earlier copy', async () => {
+  const gone = habit('gone', { notes: { '2026-01-01': 'keep me' }, sessions: [{ id: 's', start: 1, end: 2 }] })
   for (let k = 0; k < 2; k++) {
-    let { version } = await api.get('/api/habit')
-    version = (await api.post('/api/habit', { version, habits: [habit('a'), habit('gone')] })).body.version
-    assert.equal((await api.post('/api/habit', { version, habits: [habit('a')] })).status, 200)
+    await save([habit('a'), gone])
+    assert.equal((await save([habit('a')])).status, 200)
   }
-  const kept = ls(path.join(HABITS, '.deleted')).filter((n) => n.startsWith('gone.json'))
+  const kept = query(FILE, "SELECT * FROM deleted WHERE id = 'gone'")
   assert.equal(kept.length, 2)
+  assert.equal(kept[0].store, 'habits')
+  assert.ok(Math.abs(Date.now() - kept[0].deletedAt) < 60000)
+  const data = JSON.parse(kept[0].data)
+  assert.deepEqual([data.notes, data.sessions], [gone.notes, gone.sessions])
+  // nothing of it is left behind among the live ones
+  for (const table of ['habit_notes', 'habit_sessions']) assert.deepEqual(query(FILE, `SELECT * FROM ${table} WHERE habitId = 'gone'`), [], table)
 })
 
 test('a save from an out-of-date copy is refused (409) and writes nothing', async () => {
@@ -41,12 +75,12 @@ test('a save from an out-of-date copy is refused (409) and writes nothing', asyn
   assert.equal(fresh.status, 200)
   const stale = await api.post('/api/habit', { version: v1, habits: [habit('a')] })
   assert.equal(stale.status, 409)
-  assert.equal(JSON.parse(fs.readFileSync(path.join(HABITS, 'a.json'), 'utf8')).dailyTargetMins, 45)
+  assert.equal(query(FILE, "SELECT dailyTargetMins FROM habits WHERE id = 'a'")[0].dailyTargetMins, 45)
   assert.equal((await api.post('/api/habit', { habits: [habit('a')] })).status, 409) // no version at all: refused too
 })
 
 test('bad data is refused (400) and writes nothing', async () => {
-  const before = ls(HABITS).map((n) => n + fs.statSync(path.join(HABITS, n)).mtimeMs).join()
+  const before = dump(FILE)
   const { version } = await api.get('/api/habit')
   const bad = {
     'not a list': { habits: {} },
@@ -65,7 +99,7 @@ test('bad data is refused (400) and writes nothing', async () => {
   }
   for (const [name, body] of Object.entries(bad)) assert.equal((await api.post('/api/habit', { version, ...body })).status, 400, name)
   assert.equal((await api.post('/api/habit', '{not json')).status, 400)
-  assert.equal(ls(HABITS).map((n) => n + fs.statSync(path.join(HABITS, n)).mtimeMs).join(), before)
+  assert.equal(dump(FILE), before)
 })
 
 test('other methods are refused; responses are never cached', async () => {
@@ -81,19 +115,18 @@ test('an oversized request is cut off (413)', async () => {
   assert.equal(status, 413)
 })
 
-test('tracked time is saved in the habit’s own file, in start order, and read back', async () => {
+test('tracked time is saved with its habit, in start order, and read back', async () => {
   const sessions = [
     { id: 's2', start: 2000, end: 5000 },
     { id: 's1', start: 1000, end: 1500 },
   ]
-  let { version } = await api.get('/api/habit')
-  assert.equal((await api.post('/api/habit', { habits: [habit('timed', { sessions })], version })).status, 200)
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(HABITS, 'timed.json'), 'utf8')).trackedSessions, [{ id: 's1', started: 1000, finished: 1500 }, { id: 's2', started: 2000, finished: 5000 }])
-  assert.deepEqual((await api.get('/api/habit')).habits.find((h) => h.id === 'timed').sessions.map((s) => s.id), ['s1', 's2'])
-  // a habit without any time keeps a file without a trackedSessions field
-  ;({ version } = await api.get('/api/habit'))
-  await api.post('/api/habit', { habits: [habit('timed')], version })
-  assert.ok(!('trackedSessions' in JSON.parse(fs.readFileSync(path.join(HABITS, 'timed.json'), 'utf8'))))
+  assert.equal((await save([habit('timed', { sessions })])).status, 200)
+  assert.deepEqual(query(FILE, 'SELECT id, started, finished FROM habit_sessions ORDER BY position'), [{ id: 's1', started: 1000, finished: 1500 }, { id: 's2', started: 2000, finished: 5000 }])
+  assert.deepEqual((await api.get('/api/habit')).habits[0].sessions.map((s) => s.id), ['s1', 's2'])
+  // a habit without any time has no sessions at all
+  await save([habit('timed')])
+  assert.deepEqual(query(FILE, 'SELECT * FROM habit_sessions'), [])
+  assert.ok(!('sessions' in (await api.get('/api/habit')).habits[0]))
 })
 
 test('bad tracked time is refused', async () => {
@@ -105,8 +138,74 @@ test('bad tracked time is refused', async () => {
     [{ id: 'a', start: 'now', end: 2 }],
     'lots',
   ]
-  for (const sessions of bad) {
-    const { version } = await api.get('/api/habit')
-    assert.equal((await api.post('/api/habit', { habits: [habit('bad', { sessions })], version })).status, 400, JSON.stringify(sessions))
+  for (const sessions of bad) assert.equal((await save([habit('bad', { sessions })])).status, 400, JSON.stringify(sessions))
+})
+
+test('a character split between two pieces of a request arrives whole', async () => {
+  const { version } = await api.get('/api/habit')
+  const body = Buffer.from(JSON.stringify({ version, habits: [habit('a', { name: '40° 😀', notes: { '2026-01-01': 'čćž' } })] }))
+  const cuts = [body.indexOf('°') + 1, body.indexOf('😀') + 2, body.indexOf('ć') + 1] // each inside a character
+  const status = await new Promise((resolve, reject) => {
+    const req = http.request(api.base + '/api/habit', { method: 'POST', headers: { 'Content-Length': body.length } }, (r) => r.resume().on('end', () => resolve(r.statusCode)))
+    req.on('error', reject)
+    const send = async () => {
+      let from = 0
+      for (const to of cuts) {
+        req.write(body.subarray(from, to))
+        from = to
+        await new Promise((r) => setTimeout(r, 30)) // so that they arrive apart
+      }
+      req.end(body.subarray(from))
+    }
+    send()
+  })
+  assert.equal(status, 200)
+  const [a] = (await api.get('/api/habit')).habits
+  assert.deepEqual([a.name, a.notes['2026-01-01']], ['40° 😀', 'čćž'])
+})
+
+test('half of a two-part character is saved as �, once: sending it again changes nothing', async () => {
+  const half = [habit('a', { name: 'cut \ud83d', notes: { '2026-01-01': '\ude00 cut' } }), habit('b')]
+  assert.equal((await save(half)).status, 200)
+  const [a] = (await api.get('/api/habit')).habits
+  assert.deepEqual([a.name, a.notes['2026-01-01']], ['cut \ufffd', '\ufffd cut'])
+  const rows = () => query(FILE, 'SELECT id, rowid AS r FROM habits ORDER BY id')
+  const before = rows()
+  assert.equal((await save(half)).status, 200)
+  assert.deepEqual(rows(), before)
+  // the same however the escape is written
+  const { version } = await api.get('/api/habit')
+  assert.equal((await api.post('/api/habit', `{"version":"${version}","habits":[{"id":"a","name":"upper \\uD83D"}]}`)).status, 200)
+  assert.equal((await api.get('/api/habit')).habits[0].name, 'upper \ufffd')
+})
+
+test('saved data is read from the database once, however often it is asked for or saved over', async () => {
+  let reads = 0
+  const counted = await serve(dataApi({ ...habitStore, load: () => (reads++, habitStore.load()) }))
+  try {
+    for (let i = 0; i < 3; i++) {
+      const { version } = await counted.get('/api/habit')
+      const r = await counted.post('/api/habit', { version, habits: [habit('a', { target: i + 1 })] })
+      assert.equal(r.status, 200)
+      const back = await counted.get('/api/habit')
+      assert.deepEqual([back.version, back.habits[0].target], [r.body.version, i + 1])
+    }
+    assert.equal(reads, 1)
+  } finally {
+    await counted.close()
   }
+})
+
+test('a change made by another program is seen, and a save from before it is refused', async () => {
+  await save([habit('a')])
+  const { version } = await api.get('/api/habit')
+  const other = new DatabaseSync(FILE)
+  other.exec("UPDATE habits SET name = 'renamed outside' WHERE id = 'a'")
+  other.close()
+  assert.equal((await api.post('/api/habit', { version, habits: [habit('a')] })).status, 409)
+  const now = await api.get('/api/habit')
+  assert.equal(now.habits[0].name, 'renamed outside')
+  assert.notEqual(now.version, version)
+  assert.equal((await api.post('/api/habit', { version: now.version, habits: [habit('a')] })).status, 200)
+  assert.equal(query(FILE, "SELECT name FROM habits WHERE id = 'a'")[0].name, 'a')
 })

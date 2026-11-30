@@ -4,6 +4,7 @@ import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { dbFile, query } from '../helpers.js'
 
 const ROOT = path.join(import.meta.dirname, '..', '..')
 const temp = (name) => fs.mkdtempSync(path.join(os.tmpdir(), `habits-e2e-${name}-`))
@@ -63,9 +64,9 @@ export async function startApp() {
   return {
     url,
     api,
-    // a data file as saved, e.g. read('habits', 'read.json')
-    read: (...file) => JSON.parse(fs.readFileSync(path.join(data, ...file), 'utf8')),
-    text: (...file) => fs.readFileSync(path.join(data, ...file), 'utf8'),
+    // what is in the database: every row a query finds, or just the first (undefined when none)
+    rows: (sql, ...values) => query(dbFile(data), sql, ...values),
+    row: (sql, ...values) => query(dbFile(data), sql, ...values)[0],
     // the server goes away, and comes back at the same address
     down: () => ended(server, () => server.kill()),
     up: () => launch(port),

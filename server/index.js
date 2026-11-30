@@ -3,18 +3,18 @@
 // Settings (environment variables):
 //   PORT            port to listen on            (default 3000)
 //   HOST            address to bind              (default 0.0.0.0 = reachable from your network)
-//   HABIT_DATA_DIR  where the data lives          (default ./data)
+//   HABIT_DATA_DIR  where the database lives      (default ./data)
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { calendarApi } from './calendar.js'
-import { closeAll, eventsApi } from './events.js'
 import { checklistApi } from './checklist.js'
+import { dataDir, db } from './db.js'
+import { closeAll, eventsApi } from './events.js'
 import { habitApi } from './habits.js'
 import { pomodoroApi } from './pomodoro.js'
 import { timeApi } from './time.js'
-import { upgrade } from './upgrade.js'
 import { workoutApi } from './workouts.js'
 
 const DIST = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist')
@@ -39,7 +39,7 @@ if (!fs.existsSync(path.join(DIST, 'index.html'))) {
   process.exit(1)
 }
 
-upgrade() // data saved by an earlier version is converted before anything reads it
+db() // opened (and brought up to date) before anything is served, so a problem with it shows at once
 
 function send(res, status, text) {
   res.writeHead(status, { 'Content-Type': 'text/plain; charset=utf-8' })
@@ -93,7 +93,7 @@ const server = http.createServer((req, res) => {
   }
 })
 
-server.listen(PORT, HOST, () => console.log(`Habit tracker on http://${HOST}:${server.address().port} (data: ${process.env.HABIT_DATA_DIR ?? 'data'})`))
+server.listen(PORT, HOST, () => console.log(`Habit tracker on http://${HOST}:${server.address().port} (data: ${dataDir()})`))
 
 // `docker stop` sends SIGTERM: finish in-flight requests, then exit
 for (const signal of ['SIGTERM', 'SIGINT']) {

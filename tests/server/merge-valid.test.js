@@ -2,45 +2,9 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { merge, trim } from '../../src/lib/merge.js'
-import { tempDataDir } from '../helpers.js'
-
-tempDataDir()
-const workouts = await import('../../server/workouts.js')
-const time = await import('../../server/time.js')
-
-let seed = 11
-const rnd = (n) => (seed = (seed * 48271) % 2147483647) % n
-const pick = (list) => list[rnd(list.length)]
-const some = (list) => list.filter(() => rnd(3))
-const many = (n, make) => Array.from({ length: rnd(n + 1) }, (_, i) => make(i))
-
-const names = ['Plank', 'Row']
-const exercise = (i) => ({ exercise: names[i], sets: 1 + rnd(3), rest: pick([30, 90]), ...pick([{ reps: 1 + rnd(9) }, { reps: 8, weight: rnd(100) }, { secs: 5 + rnd(60) }, { secs: 30, weight: 5 }, { grade: pick(['V1', 'V5']) }]) })
-const set = (kind) => ({ ...(kind === 'climb' ? { grade: pick(['V1', 'V5']), sent: !rnd(2) } : kind === 'hold' ? { weight: rnd(9), reps: 0, secs: 5 + rnd(60) } : { weight: rnd(9), reps: rnd(12) }), done: !rnd(2) })
-const entry = (i) => {
-  const kind = pick(['climb', 'hold', 'lift'])
-  return { exercise: names[i], ...(rnd(2) ? { rest: pick([30, 90]) } : {}), sets: many(2, () => set(kind)) }
-}
-const session = (id) => ({ id, start: rnd(100), end: 100 + rnd(100) })
-const timer = () => ({ start: rnd(100), end: 100 + rnd(100) })
-const day = () => ({
-  name: pick(['a', 'b']),
-  plan: pick(['p1', null]),
-  ...(rnd(2) ? { cycle: 'c1', step: rnd(2) } : { cycle: null }),
-  entries: many(2, entry),
-  ...(rnd(2) ? { note: pick(['x', 'y']) } : {}),
-  ...(rnd(2) ? { sessions: some(['s1', 's2']).map(session) } : {}),
-  ...(rnd(2) ? { rest: timer() } : {}),
-  ...(rnd(2) ? { on: { ...timer(), i: rnd(2), j: rnd(2) } } : {}),
-})
-const doc = () => ({
-  plans: some(['p1', 'p2']).map((id) => ({ id, name: pick(['a', 'b']), color: pick(['red', 'blue']), exercises: many(2, exercise) })),
-  cycles: some(['c1']).map((id) => ({ id, name: 'c', steps: many(3, () => pick(['p1', 'p2'])) })),
-  active: pick(['c1', null]),
-  log: Object.fromEntries(some(['2026-01-01', '2026-01-02']).map((k) => [k, day()])),
-})
-const running = () => pick([null, { kind: 'workout', ref: null, label: pick(['a', 'b']), color: 'red', start: rnd(100) }, { kind: 'habit', ref: 'h', label: 'h', color: 'blue', start: rnd(100) }])
-const tracked = () => ({ running: running(), sessions: some(['t1', 't2']).map((id) => ({ ...session(id), kind: 'other', ref: null, label: 'x', color: 'gray' })) })
+import * as time from '../../server/time.js'
+import * as workouts from '../../server/workouts.js'
+import { rnd, timeDoc, workoutDoc } from './random.js'
 
 // a copy with some parts replaced by those of another random document, at any depth where the shapes match
 function change(from, other) {
@@ -69,7 +33,7 @@ function change(from, other) {
   return structuredClone(rnd(2) ? from : other)
 }
 
-for (const [name, make, isValid] of [['workouts', doc, workouts.isValid], ['tracked time', tracked, time.isValid]]) {
+for (const [name, make, isValid] of [['workouts', workoutDoc, workouts.isValid], ['tracked time', timeDoc, time.isValid]]) {
   test(`${name}: whatever two devices changed, the result is accepted`, () => {
     let checked = 0
     for (let i = 0; checked < 20000 && i < 200000; i++) {

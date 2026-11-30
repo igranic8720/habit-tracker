@@ -1,14 +1,10 @@
-import path from 'node:path'
-import { DATA, DATE, ID, dataApi, validSessions, versionOf } from './storage.js'
-import { habitFromDisk, habitToDisk } from './diskformat.js'
-import { folderFiles, loadFolder, saveFolder } from './folders.js'
+import { all, groupBy, run } from './db.js'
+import { byDay, dayMap, writeItems } from './items.js'
+import { DATE, ID, dataApi, validSessions } from './storage.js'
 
-// One JSON file per habit: data/habits/<id>.json (with its tracked time, sessions: [{ id, start, end }], and its daily target in
-// minutes). The days it is done are not stored: the app works them out from its time and target (any `days` sent is dropped).
+// Timed habits (the habits table), each with its tracked time (sessions: [{ id, start, end }]), notes and daily target in
+// minutes. The days it is done are not stored: the app works them out from its time and target (any `days` sent is dropped).
 // Checklist habits are a store of their own (checklist.js); one sent here with kind: 'check' is refused.
-// (set HABIT_DATA_DIR to use another folder, e.g. for tests)
-const DIR = path.join(DATA, 'habits')
-
 function isValid(habits) {
   return (
     Array.isArray(habits) &&
@@ -35,23 +31,43 @@ function isValid(habits) {
 const tidy = (h, order) => ({
   id: h.id,
   name: h.name,
-  color: h.color,
+  ...(h.color === undefined ? {} : { color: h.color }),
   ...(h.archived ? { archived: true } : {}),
   order,
   target: h.target ?? null,
-  ...(h.sessions?.length ? { sessions: [...h.sessions].sort((a, b) => a.start - b.start) } : {}),
-  notes: Object.fromEntries(Object.entries(h.notes ?? {}).sort(([a], [b]) => a.localeCompare(b))),
+  ...(h.sessions?.length ? { sessions: h.sessions.map((s) => ({ id: s.id, start: s.start, end: s.end })).sort((a, b) => a.start - b.start) } : {}),
+  notes: byDay(h.notes),
 })
 
-const save = (habits) => saveFolder(DIR, habits, (h, i) => habitToDisk(tidy(h, i))) // (on disk, by the names on screen: diskformat.js)
+function load() {
+  const sessions = groupBy(all('SELECT * FROM habit_sessions ORDER BY habitId, position'), 'habitId')
+  const notes = groupBy(all('SELECT * FROM habit_notes ORDER BY habitId, date'), 'habitId')
+  return all('SELECT * FROM habits ORDER BY position').map((h) => ({
+    id: h.id,
+    name: h.name,
+    ...(h.colour === null ? {} : { color: h.colour }),
+    ...(h.archived ? { archived: true } : {}),
+    order: h.position,
+    target: h.dailyTargetMins,
+    ...(sessions.has(h.id) ? { sessions: sessions.get(h.id).map((s) => ({ id: s.id, start: s.started, end: s.finished })) } : {}),
+    notes: dayMap(notes.get(h.id), 'note'),
+  }))
+}
 
-const load = () => loadFolder(DIR, () => true, 'habits').map(habitFromDisk)
+function insert(h) {
+  run('INSERT INTO habits (id, position, name, colour, archived, dailyTargetMins) VALUES (?, ?, ?, ?, ?, ?)', h.id, h.order, h.name, h.color ?? null, h.archived ? 1 : 0, h.target)
+  ;(h.sessions ?? []).forEach((s, i) => run('INSERT INTO habit_sessions (habitId, position, id, started, finished) VALUES (?, ?, ?, ?, ?)', h.id, i, s.id, s.start, s.end))
+  for (const [date, note] of Object.entries(h.notes)) run('INSERT INTO habit_notes (habitId, date, note) VALUES (?, ?, ?)', h.id, date, note)
+}
 
-// GET /api/habit -> { habits, version }   POST /api/habit { habits, version } -> saves them (see dataApi)
-export const habitApi = dataApi({
+export const habitStore = {
   name: 'habit',
   load: () => ({ habits: load() }),
   isValid: (d) => isValid(d.habits),
-  save: (d) => save(d.habits),
-  version: () => versionOf(folderFiles(DIR)),
-})
+  tidy: (d) => ({ habits: d.habits.map(tidy) }),
+  write: (next, before) => writeItems('habits', next.habits, before.habits, insert),
+  backup: true,
+}
+
+// GET /api/habit -> { habits, version }   POST /api/habit { habits, version } -> saves them (see dataApi)
+export const habitApi = dataApi(habitStore)

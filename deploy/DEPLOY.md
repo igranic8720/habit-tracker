@@ -7,11 +7,8 @@ folder next to the compose file, so updating never touches it.
 ```
 /opt/habits/compose.yaml   the only file the VM needs
 /opt/habits/data/          your data                          <- survives every update
-  habits/*.json            one file per habit
-  checklist/*.json         one file per checklist habit
-  time/ workouts/ ...      tracked time, plans, cycles and the training log
-  */backups/               a daily copy of changed files (the last 14 of each)
-  received.json            which saves have arrived (so an unanswered one isn't applied twice)
+  habit-tracker.db         a SQLite database holding everything: habits, tracked time, workouts, the calendar sign-in
+  backups/                 copies of the database from before a day's first change (the last 14)
 ```
 
 ## 1. Get an image published (once)
@@ -62,10 +59,10 @@ ssh you@VM_IP 'sudo mkdir -p /opt/habits/data && sudo chown -R $USER /opt/habits
 scp compose.yaml you@VM_IP:/opt/habits/
 ```
 
-Optionally bring your existing habits along:
+Optionally bring the data on your computer along (stop the app there first, and do this before the first start in the VM):
 
 ```bash
-rsync -a data/habits/ you@VM_IP:/opt/habits/data/habits/
+scp data/habit-tracker.db you@VM_IP:/opt/habits/data/
 ```
 
 Then, in the VM:
@@ -101,13 +98,36 @@ cd /opt/habits && docker compose up -d
 
 Delete the `.env` line (or set it back to a newer tag) to follow `latest` again.
 
+An older image can't open a database that a newer one has changed: it stops with "run a newer version" in the log.
+Restore the `version-...db` copy from `data/backups/` (see below) to go back that far. Images from before the app used
+SQLite don't read the database at all.
+
 ## Backups
 
-- Your data is plain JSON files: `tar -czf habits-$(date +%F).tar.gz -C /opt/habits data` is a complete backup.
+- All your data is in one file, `data/habit-tracker.db`. Copy it while the app is stopped (a copy taken mid-save can be
+  broken): `cd /opt/habits && docker compose stop && sudo tar -czf habits-$(date +%F).tar.gz data; docker compose start`.
+  It includes the calendar sign-in, so keep the archive private.
 - Add a scheduled Proxmox backup job for the VM, and take a snapshot before big changes.
-- A habit you delete in the app is moved to `data/habits/.deleted/` (a checklist habit to `data/checklist/.deleted/`), not erased.
-- Before the first change of the day to a file, the app copies it into the `backups/` folder beside it (`habits`, `checklist`, `time`, `workouts`) and keeps the last 14. To restore one, stop the container and copy it back over the original, without the date in its name.
-- If an update changes how files are saved, they are converted when the app starts, and the files as they were are kept in `data/backups/`.
+- Before the first change of the day, the app copies the database to `data/backups/habit-tracker.YYYY-MM-DD.db` (dated in
+  UTC) and keeps the last 14. A copy can be taken as it is, with the app running. It leaves out the calendar sign-in.
+- To restore one (this replaces everything with how it was then; connect the calendar again afterwards):
+
+  ```bash
+  cd /opt/habits && docker compose stop
+  sudo cp data/backups/habit-tracker.YYYY-MM-DD.db data/habit-tracker.db
+  sudo rm -f data/habit-tracker.db-journal
+  sudo chown 1000:1000 data/habit-tracker.db
+  docker compose start
+  ```
+
+- A habit you delete in the app is kept in the database's `deleted` table, not erased. To see what is there:
+
+  ```bash
+  docker compose exec habits node -e "const { DatabaseSync } = require('node:sqlite'); console.log(new DatabaseSync('/data/habit-tracker.db', { readOnly: true }).prepare('SELECT * FROM deleted').all())"
+  ```
+
+- If an update changes the database's shape, it is converted when the app starts, and a copy of how it was is kept as
+  `data/backups/version-...db`.
 - These copies are on the same disk as the data, so they don't replace the backups above.
 
 ## Building without GitHub (optional)

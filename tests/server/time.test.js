@@ -1,10 +1,10 @@
-// the time store: sessions and the running timer; validation; versions; daily backup
+// the time store: sessions and the running timer; validation; versions
 import assert from 'node:assert/strict'
-import path from 'node:path'
 import { after, test } from 'node:test'
-import { ls, serve, tempDataDir } from '../helpers.js'
+import { dbFile, query, serve, tempDataDir } from '../helpers.js'
 
 const DATA = tempDataDir()
+const FILE = dbFile(DATA)
 const { timeApi } = await import('../../server/time.js')
 const api = await serve(timeApi)
 after(() => api.close())
@@ -47,8 +47,15 @@ test('bad data is rejected', async () => {
   }
 })
 
-test('the first change of a day keeps a backup of the file before it', async () => {
-  const { version } = await api.get('/api/time')
-  await api.post('/api/time', { running: null, sessions: [], version })
-  assert.equal(ls(path.join(DATA, 'time', 'backups')).filter((f) => f.startsWith('sessions.')).length, 1)
+test('the tables use the names on screen; sessions come back in start order; stopping the timer clears it', async () => {
+  const running = { kind: 'habit', ref: 'read', label: 'Read', color: 'blue', start: T + 3600000 }
+  const sessions = [session({ id: 'late', start: T + 60000 }), session({ id: 'early', ref: null, kind: 'other', label: 'Admin', color: 'gray' })]
+  let { version } = await api.get('/api/time')
+  version = (await api.post('/api/time', { running, sessions, version })).body.version
+  assert.deepEqual(query(FILE, 'SELECT * FROM running_timer'), [{ one: 1, kind: 'habit', habitId: 'read', what: 'Read', colour: 'blue', started: T + 3600000 }])
+  assert.deepEqual(query(FILE, "SELECT * FROM tracked_sessions WHERE id = 'early'"), [{ id: 'early', kind: 'other', habitId: null, what: 'Admin', colour: 'gray', started: T, finished: T + 45 * 60000 }])
+  assert.deepEqual((await api.get('/api/time')).sessions.map((s) => s.id), ['early', 'late'])
+  assert.equal((await api.post('/api/time', { running: null, sessions: [sessions[0]], version })).status, 200)
+  assert.deepEqual(query(FILE, 'SELECT * FROM running_timer'), [])
+  assert.deepEqual(query(FILE, 'SELECT id FROM tracked_sessions'), [{ id: 'late' }])
 })

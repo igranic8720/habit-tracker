@@ -1,13 +1,12 @@
 // numbered saves: the server remembers the latest it took from each open copy of the app, and refuses overtaken ones
 import assert from 'node:assert/strict'
-import fs from 'node:fs'
-import path from 'node:path'
 import { after, test } from 'node:test'
-import { serve, tempDataDir } from '../helpers.js'
+import { dbFile, query, serve, tempDataDir } from '../helpers.js'
 
 const DATA = tempDataDir()
 const { pomodoroApi } = await import('../../server/pomodoro.js')
 const { noteReceived, lastReceived } = await import('../../server/received.js')
+const { close, transaction } = await import('../../server/db.js')
 const api = await serve(pomodoroApi)
 after(() => api.close())
 
@@ -27,7 +26,7 @@ test('refused saves are not noted', async () => {
   assert.equal(lastReceived('page-a'), 2)
 })
 
-test('a save held up until a later one from the same page was taken is refused, even with the file back as it was', async () => {
+test('a save held up until a later one from the same page was taken is refused, even with the data back as it was', async () => {
   const before = await version()
   assert.equal(await post({ ...state(40), from: 'page-c', seq: 2 }), 200)
   assert.equal(await post({ ...state(30), from: 'page-d', seq: 1 }), 200) // put back as it was
@@ -37,8 +36,16 @@ test('a save held up until a later one from the same page was taken is refused, 
 })
 
 test('it survives a restart, and only the newest are kept', () => {
-  for (let i = 0; i < 2005; i++) noteReceived(`p${i}`, 1)
-  const kept = JSON.parse(fs.readFileSync(path.join(DATA, 'received.json'), 'utf8'))
-  assert.equal(Object.keys(kept).length, 2000)
+  transaction(() => {
+    for (let i = 0; i < 2005; i++) noteReceived(`p${i}`, 1)
+  })
+  close() // (the next use opens the database again)
+  assert.equal(query(dbFile(DATA), 'SELECT count(*) AS n FROM received')[0].n, 2000)
   assert.deepEqual([lastReceived('p0'), lastReceived('p2004')], [0, 1])
+})
+
+test('a page heard from again counts as new', () => {
+  noteReceived('p5', 7) // the oldest still kept
+  noteReceived('another', 1) // pushes out the oldest, which is now p6
+  assert.deepEqual([lastReceived('p5'), lastReceived('p6'), lastReceived('p7')], [7, 0, 1])
 })
